@@ -1,0 +1,795 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             xmlns:tb="clr-namespace:H.NotifyIcon;assembly=H.NotifyIcon.Maui"
+             xmlns:models="clr-namespace:TrustTunnelGui.Models"
+             xmlns:local="clr-namespace:TrustTunnelGui"
+             x:Class="TrustTunnelGui.MainPage"
+             x:Name="RootPage"
+             x:DataType="local:MainViewModel"
+             BackgroundColor="{AppThemeBinding Light={StaticResource BgLight}, Dark={StaticResource BgDark}}">
+
+    <ContentPage.Resources>
+        <Style x:Key="SectionCardStyle" TargetType="Border">
+            <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource SurfaceDark}}"/>
+            <Setter Property="Stroke" Value="{AppThemeBinding Light={StaticResource BorderLight}, Dark={StaticResource BorderDark}}"/>
+            <Setter Property="StrokeThickness" Value="1"/>
+            <Setter Property="Padding" Value="16,14"/>
+            <Setter Property="StrokeShape">
+                <Setter.Value>
+                    <RoundRectangle CornerRadius="8"/>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="FieldBorderStyle" TargetType="Border">
+            <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource InputBgLight}, Dark={StaticResource InputBgDark}}"/>
+            <Setter Property="Stroke" Value="{AppThemeBinding Light={StaticResource BorderLight}, Dark={StaticResource BorderDark}}"/>
+            <Setter Property="StrokeThickness" Value="1"/>
+            <Setter Property="StrokeShape">
+                <Setter.Value>
+                    <RoundRectangle CornerRadius="6"/>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="GroupTitleStyle" TargetType="Label">
+            <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}"/>
+            <Setter Property="FontSize" Value="10.5"/>
+            <Setter Property="FontAttributes" Value="Bold"/>
+            <Setter Property="CharacterSpacing" Value="0.6"/>
+        </Style>
+    </ContentPage.Resources>
+
+    <Grid RowDefinitions="Auto, Auto, *">
+
+        <!-- СИСТЕМНЫЙ ТРЕЙ -->
+        <tb:TaskbarIcon x:Name="TrayIcon"
+                        ToolTipText="{Binding TrafficStatus}"
+                        LeftClickCommand="{Binding Source={x:Reference RootPage}, Path=RestoreWindowCommand, x:DataType=local:MainPage}">
+            <FlyoutBase.ContextFlyout>
+                <MenuFlyout>
+                    <MenuFlyoutItem Text="{Binding L.TrayOpenWindow}"
+                                    Command="{Binding Source={x:Reference RootPage}, Path=RestoreWindowCommand, x:DataType=local:MainPage}"/>
+                    <MenuFlyoutItem Text="{Binding ConnectButtonText}"
+                                    Command="{Binding ToggleConnectionCommand}"/>
+                    <MenuFlyoutSeparator/>
+                    <MenuFlyoutSubItem x:Name="ProfilesTraySubMenu"
+                                       Text="{Binding L.TrayServerProfile}"/>
+                    <MenuFlyoutSubItem x:Name="PresetsTraySubMenu"
+                                       Text="{Binding L.TrayRouting}"/>
+                    <MenuFlyoutSeparator/>
+                    <MenuFlyoutItem Text="{Binding L.TrayExit}"
+                                    Command="{Binding Source={x:Reference RootPage}, Path=ExitAppCommand, x:DataType=local:MainPage}"/>
+                </MenuFlyout>
+            </FlyoutBase.ContextFlyout>
+        </tb:TaskbarIcon>
+
+        <!-- 1. PERSISTENT CONNECTION & TELEMETRY DOCK -->
+        <Border Grid.Row="0"
+                BackgroundColor="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource SurfaceDark}}"
+                StrokeThickness="0"
+                Padding="18,14,18,12">
+            <VerticalStackLayout Spacing="12">
+                <Grid ColumnDefinitions="*, Auto" ColumnSpacing="12" VerticalOptions="Center">
+                    <VerticalStackLayout Grid.Column="0" Spacing="3" VerticalOptions="Center">
+                        <HorizontalStackLayout Spacing="8" VerticalOptions="Center">
+                            <BoxView Color="{Binding StatusDotColor}"
+                                     WidthRequest="8" HeightRequest="8" CornerRadius="4"
+                                     VerticalOptions="Center"/>
+                            <Label Text="{Binding StatusHeadline}"
+                                   TextColor="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"
+                                   FontSize="15" FontAttributes="Bold" VerticalOptions="Center"/>
+                        </HorizontalStackLayout>
+
+                        <Label Text="{Binding ConnectionSummaryText}"
+                               FontFamily="Cascadia Mono, Consolas"
+                               FontSize="11.5"
+                               LineBreakMode="TailTruncation"
+                               TextColor="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}"/>
+                    </VerticalStackLayout>
+
+                    <Grid Grid.Column="1" VerticalOptions="Center">
+                        <Button Text="{Binding ConnectButtonText}"
+                                Command="{Binding ToggleConnectionCommand}"
+                                HeightRequest="38" MinimumWidthRequest="124" CornerRadius="6"
+                                FontSize="12.5" FontAttributes="Bold"
+                                BackgroundColor="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"
+                                TextColor="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource BgDark}}">
+                            <Button.Triggers>
+                                <DataTrigger TargetType="Button" Binding="{Binding IsConnected}" Value="True">
+                                    <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource SurfaceAltLight}, Dark={StaticResource SurfaceAltDark}}"/>
+                                    <Setter Property="TextColor" Value="{StaticResource DangerColor}"/>
+                                    <Setter Property="BorderColor" Value="{StaticResource DangerColor}"/>
+                                    <Setter Property="BorderWidth" Value="1"/>
+                                </DataTrigger>
+                                <DataTrigger TargetType="Button" Binding="{Binding IsConnectionBusy}" Value="True">
+                                    <Setter Property="Opacity" Value="0.8"/>
+                                </DataTrigger>
+                            </Button.Triggers>
+                        </Button>
+
+                        <ActivityIndicator IsRunning="{Binding IsConnectionBusy}"
+                                           IsVisible="{Binding IsConnectionBusy}"
+                                           WidthRequest="20" HeightRequest="20"
+                                           HorizontalOptions="Center" VerticalOptions="Center"
+                                           Color="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource BgDark}}">
+                            <ActivityIndicator.Triggers>
+                                <DataTrigger TargetType="ActivityIndicator" Binding="{Binding IsConnected}" Value="True">
+                                    <Setter Property="Color" Value="{StaticResource DangerColor}"/>
+                                </DataTrigger>
+                            </ActivityIndicator.Triggers>
+                        </ActivityIndicator>
+                    </Grid>
+                </Grid>
+
+                <!-- Полоса телеметрии (RX / TX) -->
+                <Border BackgroundColor="{AppThemeBinding Light={StaticResource BgLight}, Dark={StaticResource BgDark}}"
+                        Stroke="{AppThemeBinding Light={StaticResource BorderLight}, Dark={StaticResource BorderDark}}"
+                        StrokeThickness="1" Padding="12,8">
+                    <Border.StrokeShape>
+                        <RoundRectangle CornerRadius="6"/>
+                    </Border.StrokeShape>
+                    <Grid ColumnDefinitions="*, 1, *" ColumnSpacing="12">
+                        <Grid Grid.Column="0" ColumnDefinitions="Auto, *, Auto" VerticalOptions="Center">
+                            <Label Grid.Column="0" Text="↓ RX" FontFamily="Cascadia Mono, Consolas" FontSize="11" FontAttributes="Bold"
+                                   TextColor="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}" VerticalOptions="Center"/>
+                            <Label Grid.Column="1" Text="{Binding DownloadSpeed}" FontFamily="Cascadia Mono, Consolas" FontSize="12.5" FontAttributes="Bold" Margin="8,0,0,0"
+                                   TextColor="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}" VerticalOptions="Center"/>
+                            <Label Grid.Column="2" Text="{Binding DownloadTotal}" FontFamily="Cascadia Mono, Consolas" FontSize="11"
+                                   TextColor="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}" VerticalOptions="Center"/>
+                        </Grid>
+
+                        <BoxView Grid.Column="1" WidthRequest="1" Color="{AppThemeBinding Light={StaticResource BorderLight}, Dark={StaticResource BorderDark}}"/>
+
+                        <Grid Grid.Column="2" ColumnDefinitions="Auto, *, Auto" VerticalOptions="Center">
+                            <Label Grid.Column="0" Text="↑ TX" FontFamily="Cascadia Mono, Consolas" FontSize="11" FontAttributes="Bold"
+                                   TextColor="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}" VerticalOptions="Center"/>
+                            <Label Grid.Column="1" Text="{Binding UploadSpeed}" FontFamily="Cascadia Mono, Consolas" FontSize="12.5" FontAttributes="Bold" Margin="8,0,0,0"
+                                   TextColor="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}" VerticalOptions="Center"/>
+                            <Label Grid.Column="2" Text="{Binding UploadTotal}" FontFamily="Cascadia Mono, Consolas" FontSize="11"
+                                   TextColor="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}" VerticalOptions="Center"/>
+                        </Grid>
+                    </Grid>
+                </Border>
+            </VerticalStackLayout>
+        </Border>
+
+        <!-- 2. THREE-SECTION NAVIGATION BAR -->
+        <Grid Grid.Row="1"
+              BackgroundColor="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource SurfaceDark}}"
+              RowDefinitions="Auto, 1">
+            <Border Grid.Row="0" Margin="18,0,18,10" Padding="3"
+                    BackgroundColor="{AppThemeBinding Light={StaticResource BgLight}, Dark={StaticResource BgDark}}"
+                    Stroke="{AppThemeBinding Light={StaticResource BorderLight}, Dark={StaticResource BorderDark}}"
+                    StrokeThickness="1">
+                <Border.StrokeShape>
+                    <RoundRectangle CornerRadius="7"/>
+                </Border.StrokeShape>
+
+                <Grid ColumnDefinitions="*, *, *" ColumnSpacing="2">
+                    <Button Grid.Column="0" Text="{Binding L.TabProfile}" Command="{Binding SelectTabCommand}" CommandParameter="0"
+                            HeightRequest="28" CornerRadius="5" FontSize="12" BackgroundColor="Transparent"
+                            TextColor="{AppThemeBinding Light={StaticResource TextSecondaryLight}, Dark={StaticResource TextSecondaryDark}}">
+                        <Button.Triggers>
+                            <DataTrigger TargetType="Button" Binding="{Binding IsProfileTab}" Value="True">
+                                <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource SurfaceAltDark}}"/>
+                                <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"/>
+                                <Setter Property="FontAttributes" Value="Bold"/>
+                            </DataTrigger>
+                        </Button.Triggers>
+                    </Button>
+
+                    <Button Grid.Column="1" Text="{Binding L.TabRouting}" Command="{Binding SelectTabCommand}" CommandParameter="1"
+                            HeightRequest="28" CornerRadius="5" FontSize="12" BackgroundColor="Transparent"
+                            TextColor="{AppThemeBinding Light={StaticResource TextSecondaryLight}, Dark={StaticResource TextSecondaryDark}}">
+                        <Button.Triggers>
+                            <DataTrigger TargetType="Button" Binding="{Binding IsRoutingTab}" Value="True">
+                                <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource SurfaceAltDark}}"/>
+                                <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"/>
+                                <Setter Property="FontAttributes" Value="Bold"/>
+                            </DataTrigger>
+                        </Button.Triggers>
+                    </Button>
+
+                    <Button Grid.Column="2" Text="{Binding L.TabSystem}" Command="{Binding SelectTabCommand}" CommandParameter="2"
+                            HeightRequest="28" CornerRadius="5" FontSize="12" BackgroundColor="Transparent"
+                            TextColor="{AppThemeBinding Light={StaticResource TextSecondaryLight}, Dark={StaticResource TextSecondaryDark}}">
+                        <Button.Triggers>
+                            <DataTrigger TargetType="Button" Binding="{Binding IsSystemTab}" Value="True">
+                                <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource SurfaceAltDark}}"/>
+                                <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"/>
+                                <Setter Property="FontAttributes" Value="Bold"/>
+                            </DataTrigger>
+                        </Button.Triggers>
+                    </Button>
+                </Grid>
+            </Border>
+
+            <BoxView Grid.Row="1" HeightRequest="1" Color="{AppThemeBinding Light={StaticResource BorderLight}, Dark={StaticResource BorderDark}}"/>
+        </Grid>
+
+        <!-- 3. CONTEXTUAL WORKSPACE -->
+        <Grid Grid.Row="2">
+
+            <!-- РАЗДЕЛ 0: ПРОФИЛЬ -->
+            <ScrollView IsVisible="{Binding IsProfileTab}" VerticalScrollBarVisibility="Never" Padding="18,14,18,20">
+                <VerticalStackLayout Spacing="12">
+
+                    <Border Style="{StaticResource SectionCardStyle}">
+                        <VerticalStackLayout Spacing="10">
+                            <Grid ColumnDefinitions="*, Auto, Auto, Auto" ColumnSpacing="6" VerticalOptions="Center">
+                                <Label Grid.Column="0" Text="{Binding L.SecConnectionProfile}" Style="{StaticResource GroupTitleStyle}" VerticalOptions="Center"/>
+                                <Button Grid.Column="1" Text="{Binding L.BtnNew}" Command="{Binding AddProfileCommand}" HeightRequest="24" MinimumHeightRequest="24" Padding="8,0" FontSize="11"/>
+                                <Button Grid.Column="2" Text="{Binding L.BtnSave}" Command="{Binding SaveCurrentProfileCommand}" HeightRequest="24" MinimumHeightRequest="24" Padding="8,0" FontSize="11"/>
+                                <Button Grid.Column="3" Text="{Binding L.BtnDelete}" IsVisible="{Binding CanDeleteProfile}" Command="{Binding DeleteProfileCommand}" TextColor="{StaticResource DangerColor}" HeightRequest="24" MinimumHeightRequest="24" Padding="8,0" FontSize="11"/>
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*, *" ColumnSpacing="10">
+                                <VerticalStackLayout Grid.Column="0" Spacing="4">
+                                    <Label Text="{Binding L.LblActiveProfile}" FontSize="11.5"/>
+                                    <Border Style="{StaticResource FieldBorderStyle}" HeightRequest="34">
+                                        <Picker ItemsSource="{Binding Profiles}"
+                                                SelectedItem="{Binding SelectedProfile}"
+                                                ItemDisplayBinding="{Binding Name, x:DataType=models:ServerProfile}"
+                                                TextColor="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"
+                                                FontSize="12.5" VerticalOptions="Center"/>
+                                    </Border>
+                                </VerticalStackLayout>
+
+                                <VerticalStackLayout Grid.Column="1" Spacing="4">
+                                    <Label Text="{Binding L.LblProfileName}" FontSize="11.5"/>
+                                    <Border Style="{StaticResource FieldBorderStyle}">
+                                        <Entry Text="{Binding ProfileNameInput}"
+                                               ReturnCommand="{Binding SaveCurrentProfileCommand}"
+                                               Placeholder="{Binding L.PhProfileName}"/>
+                                    </Border>
+                                </VerticalStackLayout>
+                            </Grid>
+                        </VerticalStackLayout>
+                    </Border>
+
+                    <Border Style="{StaticResource SectionCardStyle}" Padding="14,12">
+                        <Grid ColumnDefinitions="*, Auto, Auto" ColumnSpacing="8" VerticalOptions="Center">
+                            <VerticalStackLayout Grid.Column="0" Spacing="2" VerticalOptions="Center">
+                                <Label Text="{Binding L.LblImportTitle}"
+                                       TextColor="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"
+                                       FontSize="12.5" FontAttributes="Bold"/>
+                                <Label Text="{Binding L.LblImportDesc}"
+                                       TextColor="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}"
+                                       FontSize="11"/>
+                            </VerticalStackLayout>
+
+                            <Button Grid.Column="1" Text="{Binding L.BtnFromClipboard}" Command="{Binding ImportClipboardCommand}" HeightRequest="30" Padding="10,0" FontSize="11.5" VerticalOptions="Center"/>
+                            <Button Grid.Column="2" Text="{Binding L.BtnFromFile}" Command="{Binding ImportFileCommand}" HeightRequest="30" Padding="10,0" FontSize="11.5" VerticalOptions="Center"/>
+                        </Grid>
+                    </Border>
+
+                    <Border Style="{StaticResource SectionCardStyle}">
+                        <VerticalStackLayout Spacing="12">
+                            <Label Text="{Binding L.SecServerParams}" Style="{StaticResource GroupTitleStyle}"/>
+
+                            <Grid ColumnDefinitions="*, *" ColumnSpacing="10">
+                                <VerticalStackLayout Grid.Column="0" Spacing="4">
+                                    <Label Text="{Binding L.LblDomainSni}" FontSize="11.5"/>
+                                    <Border Style="{StaticResource FieldBorderStyle}">
+                                        <Entry Text="{Binding Hostname}" FontFamily="Cascadia Mono, Consolas" Placeholder="vpn.example.com"/>
+                                    </Border>
+                                </VerticalStackLayout>
+
+                                <VerticalStackLayout Grid.Column="1" Spacing="4">
+                                    <Label Text="{Binding L.LblIpPort}" FontSize="11.5"/>
+                                    <Border Style="{StaticResource FieldBorderStyle}">
+                                        <Entry Text="{Binding Addresses}" FontFamily="Cascadia Mono, Consolas" Placeholder="1.2.3.4:443"/>
+                                    </Border>
+                                </VerticalStackLayout>
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*, *" ColumnSpacing="10">
+                                <VerticalStackLayout Grid.Column="0" Spacing="4">
+                                    <Label Text="{Binding L.LblUsername}" FontSize="11.5"/>
+                                    <Border Style="{StaticResource FieldBorderStyle}">
+                                        <Entry Text="{Binding Username}" Placeholder="user"/>
+                                    </Border>
+                                </VerticalStackLayout>
+
+                                <VerticalStackLayout Grid.Column="1" Spacing="4">
+                                    <Label Text="{Binding L.LblPassword}" FontSize="11.5"/>
+                                    <Border Style="{StaticResource FieldBorderStyle}">
+                                        <Entry Text="{Binding Password}" IsPassword="True" Placeholder="••••••••"/>
+                                    </Border>
+                                </VerticalStackLayout>
+                            </Grid>
+
+                            <VerticalStackLayout Spacing="5">
+                                <Label Text="{Binding L.LblTransportProtocol}" FontSize="11.5"/>
+                                <Grid ColumnDefinitions="*, *" ColumnSpacing="8">
+                                    <Button Grid.Column="0" Text="HTTP/2 (TCP)" Command="{Binding SetProtocolCommand}" CommandParameter="0" HeightRequest="32"
+                                            BackgroundColor="{AppThemeBinding Light={StaticResource SurfaceAltLight}, Dark={StaticResource SurfaceAltDark}}"
+                                            TextColor="{AppThemeBinding Light={StaticResource TextSecondaryLight}, Dark={StaticResource TextSecondaryDark}}">
+                                        <Button.Triggers>
+                                            <DataTrigger TargetType="Button" Binding="{Binding IsHttp2}" Value="True">
+                                                <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"/>
+                                                <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource BgDark}}"/>
+                                                <Setter Property="FontAttributes" Value="Bold"/>
+                                            </DataTrigger>
+                                        </Button.Triggers>
+                                    </Button>
+
+                                    <Button Grid.Column="1" Text="HTTP/3 (QUIC)" Command="{Binding SetProtocolCommand}" CommandParameter="1" HeightRequest="32"
+                                            BackgroundColor="{AppThemeBinding Light={StaticResource SurfaceAltLight}, Dark={StaticResource SurfaceAltDark}}"
+                                            TextColor="{AppThemeBinding Light={StaticResource TextSecondaryLight}, Dark={StaticResource TextSecondaryDark}}">
+                                        <Button.Triggers>
+                                            <DataTrigger TargetType="Button" Binding="{Binding IsHttp3}" Value="True">
+                                                <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"/>
+                                                <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource BgDark}}"/>
+                                                <Setter Property="FontAttributes" Value="Bold"/>
+                                            </DataTrigger>
+                                        </Button.Triggers>
+                                    </Button>
+                                </Grid>
+                            </VerticalStackLayout>
+                        </VerticalStackLayout>
+                    </Border>
+
+                    <Border Style="{StaticResource SectionCardStyle}">
+                        <VerticalStackLayout Spacing="12">
+                            <Label Text="{Binding L.SecSecurityDpi}" Style="{StaticResource GroupTitleStyle}"/>
+
+                            <Grid ColumnDefinitions="*, Auto" VerticalOptions="Center">
+                                <VerticalStackLayout Grid.Column="0" Spacing="2">
+                                    <Label Text="{Binding L.LblAntiDpiTitle}" TextColor="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}" FontSize="12.5"/>
+                                    <Label Text="{Binding L.LblAntiDpiDesc}" TextColor="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}" FontSize="11"/>
+                                </VerticalStackLayout>
+                                <Switch Grid.Column="1" IsToggled="{Binding AntiDpi}"/>
+                            </Grid>
+
+                            <BoxView HeightRequest="1" Color="{AppThemeBinding Light={StaticResource BorderLight}, Dark={StaticResource BorderDark}}"/>
+
+                            <Grid ColumnDefinitions="*, Auto" VerticalOptions="Center">
+                                <VerticalStackLayout Grid.Column="0" Spacing="2">
+                                    <Label Text="{Binding L.LblSkipVerifyTitle}" TextColor="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}" FontSize="12.5"/>
+                                    <Label Text="{Binding L.LblSkipVerifyDesc}" TextColor="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}" FontSize="11"/>
+                                </VerticalStackLayout>
+                                <Switch Grid.Column="1" IsToggled="{Binding SkipVerification}"/>
+                            </Grid>
+
+                            <BoxView HeightRequest="1" Color="{AppThemeBinding Light={StaticResource BorderLight}, Dark={StaticResource BorderDark}}"/>
+
+                            <Grid ColumnDefinitions="*, Auto" VerticalOptions="Center">
+                                <Label Grid.Column="0" Text="{Binding L.LblManualTls}"
+                                       TextColor="{AppThemeBinding Light={StaticResource TextSecondaryLight}, Dark={StaticResource TextSecondaryDark}}"
+                                       FontSize="12" VerticalOptions="Center"/>
+                                <Button Grid.Column="1" Text="{Binding L.BtnOptions}" Command="{Binding ToggleAdvancedTlsCommand}" HeightRequest="26" Padding="10,0" FontSize="11"/>
+                            </Grid>
+
+                            <VerticalStackLayout IsVisible="{Binding IsAdvancedTlsVisible}" Spacing="10" Margin="0,4,0,0">
+                                <VerticalStackLayout Spacing="4">
+                                    <Label Text="{Binding L.LblClientRandom}" FontSize="11.5"/>
+                                    <Border Style="{StaticResource FieldBorderStyle}">
+                                        <Entry Text="{Binding ClientRandom}" FontFamily="Cascadia Mono, Consolas" Placeholder="01020304..."/>
+                                    </Border>
+                                </VerticalStackLayout>
+
+                                <VerticalStackLayout Spacing="4">
+                                    <Grid ColumnDefinitions="*, Auto">
+                                        <Label Grid.Column="0" Text="{Binding L.LblCertPem}" FontSize="11.5"/>
+                                        <Button Grid.Column="1" Text="{Binding L.BtnClear}" Command="{Binding ClearCertificateCommand}" BackgroundColor="Transparent" TextColor="{StaticResource DangerColor}" HeightRequest="20" Padding="4,0" FontSize="10.5"/>
+                                    </Grid>
+                                    <Border Style="{StaticResource FieldBorderStyle}" HeightRequest="76">
+                                        <Editor Text="{Binding Certificate}" Placeholder="-----BEGIN CERTIFICATE-----"/>
+                                    </Border>
+                                </VerticalStackLayout>
+                            </VerticalStackLayout>
+                        </VerticalStackLayout>
+                    </Border>
+
+                </VerticalStackLayout>
+            </ScrollView>
+
+            <!-- РАЗДЕЛ 1: МАРШРУТИЗАЦИЯ -->
+            <ScrollView IsVisible="{Binding IsRoutingTab}" VerticalScrollBarVisibility="Never" Padding="18,14,18,20">
+                <VerticalStackLayout Spacing="12">
+
+                    <Border Style="{StaticResource SectionCardStyle}">
+                        <VerticalStackLayout Spacing="10">
+                            <Grid ColumnDefinitions="*, Auto, Auto, Auto" ColumnSpacing="6" VerticalOptions="Center">
+                                <Label Grid.Column="0" Text="{Binding L.SecRoutingPreset}" Style="{StaticResource GroupTitleStyle}" VerticalOptions="Center"/>
+                                <Button Grid.Column="1" Text="{Binding L.BtnNew}" Command="{Binding AddRoutingPresetCommand}" HeightRequest="24" MinimumHeightRequest="24" Padding="8,0" FontSize="11"/>
+                                <Button Grid.Column="2" Text="{Binding L.BtnSave}" Command="{Binding SaveCurrentRoutingPresetCommand}" HeightRequest="24" MinimumHeightRequest="24" Padding="8,0" FontSize="11"/>
+                                <Button Grid.Column="3" Text="{Binding L.BtnDelete}" IsVisible="{Binding CanDeleteRoutingPreset}" Command="{Binding DeleteRoutingPresetCommand}" TextColor="{StaticResource DangerColor}" HeightRequest="24" MinimumHeightRequest="24" Padding="8,0" FontSize="11"/>
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*, *" ColumnSpacing="10">
+                                <VerticalStackLayout Grid.Column="0" Spacing="4">
+                                    <Label Text="{Binding L.LblSelectedPreset}" FontSize="11.5"/>
+                                    <Border Style="{StaticResource FieldBorderStyle}" HeightRequest="34">
+                                        <Picker ItemsSource="{Binding RoutingPresets}"
+                                                SelectedItem="{Binding SelectedRoutingPreset}"
+                                                ItemDisplayBinding="{Binding Name, x:DataType=models:RoutingPreset}"
+                                                TextColor="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"
+                                                FontSize="12.5" VerticalOptions="Center"/>
+                                    </Border>
+                                </VerticalStackLayout>
+
+                                <VerticalStackLayout Grid.Column="1" Spacing="4">
+                                    <Label Text="{Binding L.LblPresetName}" FontSize="11.5"/>
+                                    <Border Style="{StaticResource FieldBorderStyle}">
+                                        <Entry Text="{Binding RoutingPresetNameInput}"
+                                               ReturnCommand="{Binding SaveCurrentRoutingPresetCommand}"
+                                               Placeholder="{Binding L.PhPresetName}"/>
+                                    </Border>
+                                </VerticalStackLayout>
+                            </Grid>
+                        </VerticalStackLayout>
+                    </Border>
+
+                    <Border Style="{StaticResource SectionCardStyle}">
+                        <VerticalStackLayout Spacing="12">
+                            <Label Text="{Binding L.SecTunnelMode}" Style="{StaticResource GroupTitleStyle}"/>
+
+                            <Grid ColumnDefinitions="*, *, *" ColumnSpacing="6">
+                                <Button Grid.Column="0" Text="{Binding L.BtnModeTun}" Command="{Binding SetModeCommand}" CommandParameter="0" HeightRequest="34" FontSize="11.5"
+                                        BackgroundColor="{AppThemeBinding Light={StaticResource SurfaceAltLight}, Dark={StaticResource SurfaceAltDark}}"
+                                        TextColor="{AppThemeBinding Light={StaticResource TextSecondaryLight}, Dark={StaticResource TextSecondaryDark}}">
+                                    <Button.Triggers>
+                                        <DataTrigger TargetType="Button" Binding="{Binding IsModeTun}" Value="True">
+                                            <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"/>
+                                            <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource BgDark}}"/>
+                                            <Setter Property="FontAttributes" Value="Bold"/>
+                                        </DataTrigger>
+                                    </Button.Triggers>
+                                </Button>
+
+                                <Button Grid.Column="1" Text="{Binding L.BtnModePerApp}" Command="{Binding SetModeCommand}" CommandParameter="1" HeightRequest="34" FontSize="11.5"
+                                        BackgroundColor="{AppThemeBinding Light={StaticResource SurfaceAltLight}, Dark={StaticResource SurfaceAltDark}}"
+                                        TextColor="{AppThemeBinding Light={StaticResource TextSecondaryLight}, Dark={StaticResource TextSecondaryDark}}">
+                                    <Button.Triggers>
+                                        <DataTrigger TargetType="Button" Binding="{Binding IsModePerApp}" Value="True">
+                                            <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"/>
+                                            <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource BgDark}}"/>
+                                            <Setter Property="FontAttributes" Value="Bold"/>
+                                        </DataTrigger>
+                                    </Button.Triggers>
+                                </Button>
+
+                                <Button Grid.Column="2" Text="{Binding L.BtnModeSocks}" Command="{Binding SetModeCommand}" CommandParameter="2" HeightRequest="34" FontSize="11.5"
+                                        BackgroundColor="{AppThemeBinding Light={StaticResource SurfaceAltLight}, Dark={StaticResource SurfaceAltDark}}"
+                                        TextColor="{AppThemeBinding Light={StaticResource TextSecondaryLight}, Dark={StaticResource TextSecondaryDark}}">
+                                    <Button.Triggers>
+                                        <DataTrigger TargetType="Button" Binding="{Binding IsModeSocks}" Value="True">
+                                            <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"/>
+                                            <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource BgDark}}"/>
+                                            <Setter Property="FontAttributes" Value="Bold"/>
+                                        </DataTrigger>
+                                    </Button.Triggers>
+                                </Button>
+                            </Grid>
+
+                            <BoxView HeightRequest="1" Color="{AppThemeBinding Light={StaticResource BorderLight}, Dark={StaticResource BorderDark}}"/>
+
+                            <!-- Настройки для TUN -->
+                            <VerticalStackLayout IsVisible="{Binding IsTunMode}" Spacing="10">
+                                <Label Text="{Binding L.LblTunDesc}" TextColor="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}" FontSize="11.5"/>
+
+                                <VerticalStackLayout Spacing="4">
+                                    <Label Text="{Binding L.LblIncludedRoutes}" FontSize="11.5"/>
+                                    <Border Style="{StaticResource FieldBorderStyle}">
+                                        <Entry Text="{Binding IncludedRoutes}" FontFamily="Cascadia Mono, Consolas" Placeholder="0.0.0.0/0, 2000::/3"/>
+                                    </Border>
+                                </VerticalStackLayout>
+
+                                <VerticalStackLayout Spacing="4">
+                                    <Label Text="{Binding L.LblExcludedRoutes}" FontSize="11.5"/>
+                                    <Border Style="{StaticResource FieldBorderStyle}">
+                                        <Entry Text="{Binding ExcludedRoutes}" FontFamily="Cascadia Mono, Consolas" Placeholder="192.168.0.0/16, 10.0.0.0/8"/>
+                                    </Border>
+                                </VerticalStackLayout>
+
+                                <VerticalStackLayout Spacing="4">
+                                    <Label Text="{Binding L.LblAllowList}" FontSize="11.5"/>
+                                    <Border Style="{StaticResource FieldBorderStyle}">
+                                        <Entry Text="{Binding AllowList}" FontFamily="Cascadia Mono, Consolas" Placeholder="example.local, *.corp.net"/>
+                                    </Border>
+                                </VerticalStackLayout>
+                            </VerticalStackLayout>
+
+                            <!-- Селектор процессов для Per-App -->
+                            <VerticalStackLayout IsVisible="{Binding IsPerAppMode}" Spacing="12">
+                                <Label Text="{Binding L.LblPerAppDesc}" TextColor="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}" FontSize="11.5"/>
+
+                                <VerticalStackLayout Spacing="6">
+                                    <Grid ColumnDefinitions="*, Auto">
+                                        <Label Grid.Column="0" Text="{Binding L.LblSelectedApps}" FontSize="11.5"/>
+                                        <Button Grid.Column="1" Text="{Binding L.BtnClearAll}" IsVisible="{Binding HasTargetProcesses}" Command="{Binding ClearTargetProcessesCommand}" BackgroundColor="Transparent" TextColor="{StaticResource DangerColor}" HeightRequest="20" Padding="4,0" FontSize="10.5"/>
+                                    </Grid>
+
+                                    <Border Style="{StaticResource FieldBorderStyle}" Padding="10,8" MinimumHeightRequest="44">
+                                        <Grid>
+                                            <Label Text="{Binding L.LblNoSelectedProcs}" IsVisible="{Binding HasNoTargetProcesses}"
+                                                   TextColor="{AppThemeBinding Light={StaticResource TextPlaceholderLight}, Dark={StaticResource TextPlaceholderDark}}"
+                                                   FontSize="11.5" VerticalOptions="Center"/>
+
+                                            <FlexLayout BindableLayout.ItemsSource="{Binding TargetProcessList}"
+                                                        IsVisible="{Binding HasTargetProcesses}"
+                                                        Wrap="Wrap" Direction="Row" JustifyContent="Start" AlignItems="Center">
+                                                <BindableLayout.ItemTemplate>
+                                                    <DataTemplate x:DataType="x:String">
+                                                        <Border Margin="0,0,6,6" Padding="8,4,4,4"
+                                                                BackgroundColor="{AppThemeBinding Light={StaticResource SurfaceAltLight}, Dark={StaticResource SurfaceAltDark}}"
+                                                                Stroke="{AppThemeBinding Light={StaticResource BorderLight}, Dark={StaticResource BorderDark}}"
+                                                                StrokeThickness="1">
+                                                            <Border.StrokeShape>
+                                                                <RoundRectangle CornerRadius="5"/>
+                                                            </Border.StrokeShape>
+                                                            <HorizontalStackLayout Spacing="6" VerticalOptions="Center">
+                                                                <Label Text="{Binding .}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5"
+                                                                       TextColor="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}" VerticalOptions="Center"/>
+                                                                <Button Text="✕" Clicked="OnRemoveTargetProcessClicked" BackgroundColor="Transparent"
+                                                                        TextColor="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}"
+                                                                        HeightRequest="20" WidthRequest="20" MinimumHeightRequest="20" MinimumWidthRequest="20" Padding="0" FontSize="10" VerticalOptions="Center"/>
+                                                            </HorizontalStackLayout>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </BindableLayout.ItemTemplate>
+                                            </FlexLayout>
+                                        </Grid>
+                                    </Border>
+                                </VerticalStackLayout>
+
+                                <Grid ColumnDefinitions="*, Auto, Auto, Auto" ColumnSpacing="6">
+                                    <Border Grid.Column="0" Style="{StaticResource FieldBorderStyle}">
+                                        <Entry Text="{Binding ManualProcessInput}" ReturnCommand="{Binding AddManualProcessCommand}"
+                                               FontFamily="Cascadia Mono, Consolas" Placeholder="{Binding L.PhManualProcess}"/>
+                                    </Border>
+
+                                    <Button Grid.Column="1" Text="{Binding L.BtnAdd}" Command="{Binding AddManualProcessCommand}" HeightRequest="34" Padding="10,0" FontSize="11.5"/>
+                                    <Button Grid.Column="2" Text="{Binding L.BtnBrowseExe}" ToolTipProperties.Text="{Binding L.TipBrowseExe}" Command="{Binding BrowseProcessExeCommand}" HeightRequest="34" Padding="10,0" FontSize="11.5"/>
+                                    <Button Grid.Column="3" Text="{Binding L.BtnRunningProcs}" ToolTipProperties.Text="{Binding L.TipRunningProcs}" Command="{Binding ToggleRunningProcessesCommand}" HeightRequest="34" Padding="10,0" FontSize="11.5"/>
+                                </Grid>
+
+                                <Border IsVisible="{Binding IsProcessPickerOpen}" Style="{StaticResource FieldBorderStyle}" Padding="10,8">
+                                    <VerticalStackLayout Spacing="8">
+                                        <Grid ColumnDefinitions="*, Auto">
+                                            <Label Grid.Column="0" Text="{Binding L.SecActiveProcs}" Style="{StaticResource GroupTitleStyle}" VerticalOptions="Center"/>
+                                            <Button Grid.Column="1" Text="{Binding L.BtnRefresh}" Command="{Binding RefreshRunningProcessesCommand}" HeightRequest="22" Padding="8,0" FontSize="10.5"/>
+                                        </Grid>
+
+                                        <ScrollView MaximumHeightRequest="140" VerticalScrollBarVisibility="Always">
+                                            <FlexLayout BindableLayout.ItemsSource="{Binding RunningProcesses}" Wrap="Wrap" Direction="Row">
+                                                <BindableLayout.ItemTemplate>
+                                                    <DataTemplate x:DataType="x:String">
+                                                        <Button Text="{Binding ., StringFormat='+ {0}'}" Clicked="OnSelectRunningProcessClicked"
+                                                                Margin="0,0,5,5" HeightRequest="24" MinimumHeightRequest="24" Padding="8,0"
+                                                                FontFamily="Cascadia Mono, Consolas" FontSize="10.5"/>
+                                                    </DataTemplate>
+                                                </BindableLayout.ItemTemplate>
+                                            </FlexLayout>
+                                        </ScrollView>
+                                    </VerticalStackLayout>
+                                </Border>
+
+                                <HorizontalStackLayout Spacing="6">
+                                    <Label Text="{Binding L.LblQuickAdd}" FontSize="11" VerticalOptions="Center" Margin="0,0,2,0"/>
+                                    <Button Text="+ discord" Command="{Binding AddTargetProcessCommand}" CommandParameter="discord.exe" HeightRequest="24" MinimumHeightRequest="24" Padding="8,0" FontSize="10.5"/>
+                                    <Button Text="+ telegram" Command="{Binding AddTargetProcessCommand}" CommandParameter="telegram.exe" HeightRequest="24" MinimumHeightRequest="24" Padding="8,0" FontSize="10.5"/>
+                                    <Button Text="+ chrome" Command="{Binding AddTargetProcessCommand}" CommandParameter="chrome.exe" HeightRequest="24" MinimumHeightRequest="24" Padding="8,0" FontSize="10.5"/>
+                                    <Button Text="+ steam" Command="{Binding AddTargetProcessCommand}" CommandParameter="steam.exe" HeightRequest="24" MinimumHeightRequest="24" Padding="8,0" FontSize="10.5"/>
+                                </HorizontalStackLayout>
+
+                                <VerticalStackLayout Spacing="4">
+                                    <Label Text="{Binding L.LblInternalSocks}" FontSize="11.5"/>
+                                    <Border Style="{StaticResource FieldBorderStyle}">
+                                        <Entry Text="{Binding SocksAddress}" FontFamily="Cascadia Mono, Consolas" Placeholder="127.0.0.1:1080"/>
+                                    </Border>
+                                </VerticalStackLayout>
+                            </VerticalStackLayout>
+
+                            <!-- Настройки для SOCKS5 -->
+                            <VerticalStackLayout IsVisible="{Binding IsModeSocks}" Spacing="10">
+                                <Label Text="{Binding L.LblSocksDesc}" TextColor="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}" FontSize="11.5"/>
+
+                                <VerticalStackLayout Spacing="4">
+                                    <Label Text="{Binding L.LblListenAddr}" FontSize="11.5"/>
+                                    <Border Style="{StaticResource FieldBorderStyle}">
+                                        <Entry Text="{Binding SocksAddress}" FontFamily="Cascadia Mono, Consolas" Placeholder="127.0.0.1:1080"/>
+                                    </Border>
+                                </VerticalStackLayout>
+                            </VerticalStackLayout>
+
+                        </VerticalStackLayout>
+                    </Border>
+
+                    <!-- НАСТРОЙКИ DNS -->
+                    <Border Style="{StaticResource SectionCardStyle}">
+                        <VerticalStackLayout Spacing="12">
+                            <Label Text="{Binding L.SecDnsResolvers}" Style="{StaticResource GroupTitleStyle}"/>
+
+                            <Grid ColumnDefinitions="*, Auto" IsVisible="{Binding IsTunMode}" VerticalOptions="Center">
+                                <VerticalStackLayout Grid.Column="0" Spacing="2">
+                                    <Label Text="{Binding L.LblSysDnsTitle}" TextColor="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}" FontSize="12.5"/>
+                                    <Label Text="{Binding L.LblSysDnsDesc}" TextColor="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}" FontSize="11"/>
+                                </VerticalStackLayout>
+                                <Switch Grid.Column="1" IsToggled="{Binding ChangeSystemDns}"/>
+                            </Grid>
+
+                            <VerticalStackLayout Spacing="6">
+                                <Grid ColumnDefinitions="*, Auto, Auto, Auto" ColumnSpacing="4">
+                                    <Label Grid.Column="0" Text="{Binding L.LblSecureUpstreams}" FontSize="11.5" VerticalOptions="Center"/>
+                                    <Button Grid.Column="1" Text="Cloudflare" Command="{Binding SetDnsPresetCommand}" CommandParameter="tls://1.1.1.1, https://1.1.1.1/dns-query" HeightRequest="22" Padding="7,0" FontSize="10"/>
+                                    <Button Grid.Column="2" Text="Google" Command="{Binding SetDnsPresetCommand}" CommandParameter="tls://dns.google, https://dns.google/dns-query" HeightRequest="22" Padding="7,0" FontSize="10"/>
+                                    <Button Grid.Column="3" Text="Quad9" Command="{Binding SetDnsPresetCommand}" CommandParameter="tls://dns.quad9.net, https://dns.quad9.net/dns-query" HeightRequest="22" Padding="7,0" FontSize="10"/>
+                                </Grid>
+
+                                <Border Style="{StaticResource FieldBorderStyle}">
+                                    <Entry Text="{Binding DnsServers}" FontFamily="Cascadia Mono, Consolas" Placeholder="tls://1.1.1.1, https://1.1.1.1/dns-query"/>
+                                </Border>
+                            </VerticalStackLayout>
+                        </VerticalStackLayout>
+                    </Border>
+
+                </VerticalStackLayout>
+            </ScrollView>
+
+            <!-- РАЗДЕЛ 2: СИСТЕМА И ЛОГИ -->
+            <Grid IsVisible="{Binding IsSystemTab}" RowDefinitions="Auto, *, Auto" Padding="18,14,18,14" RowSpacing="12">
+
+                <Border Grid.Row="0" Style="{StaticResource SectionCardStyle}">
+                    <VerticalStackLayout Spacing="12">
+                        <Label Text="{Binding L.SecClientParams}" Style="{StaticResource GroupTitleStyle}"/>
+
+                        <!-- Выбор языка интерфейса -->
+                        <Grid ColumnDefinitions="*, Auto" VerticalOptions="Center">
+                            <VerticalStackLayout Grid.Column="0" Spacing="2">
+                                <Label Text="{Binding L.LblLanguageTitle}"
+                                       TextColor="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"
+                                       FontSize="12.5"/>
+                                <Label Text="{Binding L.LblLanguageDesc}"
+                                       TextColor="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}"
+                                       FontSize="11"/>
+                            </VerticalStackLayout>
+
+                            <HorizontalStackLayout Grid.Column="1" Spacing="4" VerticalOptions="Center">
+                                <Button Text="RU" Command="{Binding SetLanguageCommand}" CommandParameter="ru"
+                                        HeightRequest="28" Padding="10,0" FontSize="11"
+                                        BackgroundColor="{AppThemeBinding Light={StaticResource SurfaceAltLight}, Dark={StaticResource SurfaceAltDark}}"
+                                        TextColor="{AppThemeBinding Light={StaticResource TextSecondaryLight}, Dark={StaticResource TextSecondaryDark}}">
+                                    <Button.Triggers>
+                                        <DataTrigger TargetType="Button" Binding="{Binding L.IsRu}" Value="True">
+                                            <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"/>
+                                            <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource BgDark}}"/>
+                                            <Setter Property="FontAttributes" Value="Bold"/>
+                                        </DataTrigger>
+                                    </Button.Triggers>
+                                </Button>
+
+                                <Button Text="EN" Command="{Binding SetLanguageCommand}" CommandParameter="en"
+                                        HeightRequest="28" Padding="10,0" FontSize="11"
+                                        BackgroundColor="{AppThemeBinding Light={StaticResource SurfaceAltLight}, Dark={StaticResource SurfaceAltDark}}"
+                                        TextColor="{AppThemeBinding Light={StaticResource TextSecondaryLight}, Dark={StaticResource TextSecondaryDark}}">
+                                    <Button.Triggers>
+                                        <DataTrigger TargetType="Button" Binding="{Binding L.IsEn}" Value="True">
+                                            <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"/>
+                                            <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource BgDark}}"/>
+                                            <Setter Property="FontAttributes" Value="Bold"/>
+                                        </DataTrigger>
+                                    </Button.Triggers>
+                                </Button>
+
+                                <Button Text="中文" Command="{Binding SetLanguageCommand}" CommandParameter="zh"
+                                        HeightRequest="28" Padding="10,0" FontSize="11"
+                                        BackgroundColor="{AppThemeBinding Light={StaticResource SurfaceAltLight}, Dark={StaticResource SurfaceAltDark}}"
+                                        TextColor="{AppThemeBinding Light={StaticResource TextSecondaryLight}, Dark={StaticResource TextSecondaryDark}}">
+                                    <Button.Triggers>
+                                        <DataTrigger TargetType="Button" Binding="{Binding L.IsZh}" Value="True">
+                                            <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"/>
+                                            <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource BgDark}}"/>
+                                            <Setter Property="FontAttributes" Value="Bold"/>
+                                        </DataTrigger>
+                                    </Button.Triggers>
+                                </Button>
+                            </HorizontalStackLayout>
+                        </Grid>
+
+                        <BoxView HeightRequest="1" Color="{AppThemeBinding Light={StaticResource BorderLight}, Dark={StaticResource BorderDark}}"/>
+
+                        <!-- Выбор темы оформления -->
+                        <Grid ColumnDefinitions="*, Auto" VerticalOptions="Center">
+                            <VerticalStackLayout Grid.Column="0" Spacing="2">
+                                <Label Text="{Binding L.LblThemeTitle}"
+                                       TextColor="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"
+                                       FontSize="12.5"/>
+                                <Label Text="{Binding L.LblThemeDesc}"
+                                       TextColor="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}"
+                                       FontSize="11"/>
+                            </VerticalStackLayout>
+
+                            <HorizontalStackLayout Grid.Column="1" Spacing="4" VerticalOptions="Center">
+                                <Button Text="{Binding L.BtnThemeDark}" Command="{Binding SetThemeCommand}" CommandParameter="Dark"
+                                        HeightRequest="28" Padding="10,0" FontSize="11"
+                                        BackgroundColor="{AppThemeBinding Light={StaticResource SurfaceAltLight}, Dark={StaticResource SurfaceAltDark}}"
+                                        TextColor="{AppThemeBinding Light={StaticResource TextSecondaryLight}, Dark={StaticResource TextSecondaryDark}}">
+                                    <Button.Triggers>
+                                        <DataTrigger TargetType="Button" Binding="{Binding IsDarkTheme}" Value="True">
+                                            <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"/>
+                                            <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource BgDark}}"/>
+                                            <Setter Property="FontAttributes" Value="Bold"/>
+                                        </DataTrigger>
+                                    </Button.Triggers>
+                                </Button>
+
+                                <Button Text="{Binding L.BtnThemeLight}" Command="{Binding SetThemeCommand}" CommandParameter="Light"
+                                        HeightRequest="28" Padding="10,0" FontSize="11"
+                                        BackgroundColor="{AppThemeBinding Light={StaticResource SurfaceAltLight}, Dark={StaticResource SurfaceAltDark}}"
+                                        TextColor="{AppThemeBinding Light={StaticResource TextSecondaryLight}, Dark={StaticResource TextSecondaryDark}}">
+                                    <Button.Triggers>
+                                        <DataTrigger TargetType="Button" Binding="{Binding IsLightTheme}" Value="True">
+                                            <Setter Property="BackgroundColor" Value="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"/>
+                                            <Setter Property="TextColor" Value="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource BgDark}}"/>
+                                            <Setter Property="FontAttributes" Value="Bold"/>
+                                        </DataTrigger>
+                                    </Button.Triggers>
+                                </Button>
+                            </HorizontalStackLayout>
+                        </Grid>
+
+                        <BoxView HeightRequest="1" Color="{AppThemeBinding Light={StaticResource BorderLight}, Dark={StaticResource BorderDark}}"/>
+
+                        <!-- Автозапуск -->
+                        <Grid ColumnDefinitions="*, Auto" VerticalOptions="Center">
+                            <VerticalStackLayout Grid.Column="0" Spacing="2">
+                                <Label Text="{Binding L.LblAutoStartTitle}"
+                                       TextColor="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"
+                                       FontSize="12.5"/>
+                                <Label Text="{Binding L.LblAutoStartDesc}"
+                                       TextColor="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}"
+                                       FontSize="11"/>
+                            </VerticalStackLayout>
+                            <Switch Grid.Column="1" IsToggled="{Binding AutoStart}"/>
+                        </Grid>
+                    </VerticalStackLayout>
+                </Border>
+
+                <!-- ЖУРНАЛ ДИАГНОСТИКИ -->
+                <Border Grid.Row="1" Style="{StaticResource SectionCardStyle}" Padding="12,10">
+                    <Grid RowDefinitions="Auto, *">
+                        <Grid Grid.Row="0" ColumnDefinitions="*, Auto, Auto" ColumnSpacing="6" Margin="0,0,0,8">
+                            <Label Grid.Column="0" Text="{Binding L.SecEventLog}" Style="{StaticResource GroupTitleStyle}" VerticalOptions="Center"/>
+                            <Button Grid.Column="1" Text="{Binding L.BtnCopy}" Command="{Binding CopyLogCommand}" HeightRequest="24" Padding="8,0" FontSize="11"/>
+                            <Button Grid.Column="2" Text="{Binding L.BtnClear}" Command="{Binding ClearLogCommand}" HeightRequest="24" Padding="8,0" FontSize="11"/>
+                        </Grid>
+
+                        <Border Grid.Row="1" Style="{StaticResource FieldBorderStyle}" Padding="4">
+                            <Editor x:Name="LogEditor" Text="{Binding LogText}" IsReadOnly="True"/>
+                        </Border>
+                    </Grid>
+                </Border>
+
+                <!-- ФУТЕР ПРОЦЕССА -->
+                <Grid Grid.Row="2" ColumnDefinitions="*, Auto" Padding="2,0">
+                    <Label Grid.Column="0" Text="{Binding TrafficStatus}" FontFamily="Cascadia Mono, Consolas" FontSize="11"
+                           TextColor="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}"/>
+                    <Label Grid.Column="1" Text="Engine: trusttunnel_client" FontFamily="Cascadia Mono, Consolas" FontSize="11"
+                           TextColor="{AppThemeBinding Light={StaticResource TextMutedLight}, Dark={StaticResource TextMutedDark}}"/>
+                </Grid>
+            </Grid>
+
+        </Grid>
+
+        <!-- TOAST NOTIFICATION -->
+        <Border Grid.RowSpan="3"
+                IsVisible="{Binding IsToastVisible}"
+                VerticalOptions="End" HorizontalOptions="Center" Margin="0,0,0,18"
+                BackgroundColor="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource SurfaceAltDark}}"
+                Stroke="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource BorderDark}}"
+                StrokeThickness="1" Padding="14,7">
+            <Border.StrokeShape>
+                <RoundRectangle CornerRadius="6"/>
+            </Border.StrokeShape>
+            <Label Text="{Binding ToastMessage}"
+                   TextColor="{AppThemeBinding Light={StaticResource SurfaceLight}, Dark={StaticResource TextPrimaryDark}}"
+                   FontSize="12" FontAttributes="Bold"/>
+        </Border>
+
+    </Grid>
+</ContentPage>

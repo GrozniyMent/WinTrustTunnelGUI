@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Application xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             xmlns:local="clr-namespace:TrustTunnelGui"
+             x:Class="TrustTunnelGui.App">
+
+    <Application.Resources>
+        <ResourceDictionary>
+            <!-- DARK THEME (Zinc Monochrome) -->
+            <Color x:Key="BgDark">#09090B</Color>
+            <Color x:Key="SurfaceDark">#121215</Color>
+            <Color x:Key="SurfaceAltDark">#1A1A1F</Color>
+            <Color x:Key="BorderDark">#26262C</Color>
+            <Color x:Key="InputBgDark">#0D0D10</Color>
+
+            <Color x:Key="TextPrimaryDark">#FAFAFA</Color>
+            <Color x:Key="TextSecondaryDark">#A1A1AA</Color>
+            <Color x:Key="TextMutedDark">#71717A</Color>
+            <Color x:Key="TextPlaceholderDark">#52525B</Color>
+
+            <!-- LIGHT THEME -->
+            <Color x:Key="BgLight">#F4F4F5</Color>
+            <Color x:Key="SurfaceLight">#FFFFFF</Color>
+            <Color x:Key="SurfaceAltLight">#ECECEF</Color>
+            <Color x:Key="BorderLight">#E4E4E7</Color>
+            <Color x:Key="InputBgLight">#FAFAFA</Color>
+
+            <Color x:Key="TextPrimaryLight">#09090B</Color>
+            <Color x:Key="TextSecondaryLight">#52525B</Color>
+            <Color x:Key="TextMutedLight">#71717A</Color>
+            <Color x:Key="TextPlaceholderLight">#A1A1AA</Color>
+
+            <!-- FUNCTIONAL STATUS COLORS -->
+            <Color x:Key="StatusOnline">#10B981</Color>
+            <Color x:Key="StatusOffline">#71717A</Color>
+            <Color x:Key="DangerColor">#EF4444</Color>
+
+            <!-- GLOBAL CONTROLS -->
+            <Style TargetType="Label">
+                <Setter Property="TextColor"
+                        Value="{AppThemeBinding Light={StaticResource TextSecondaryLight}, Dark={StaticResource TextSecondaryDark}}"/>
+                <Setter Property="FontSize"
+                        Value="12.5"/>
+            </Style>
+
+            <Style TargetType="Entry">
+                <Setter Property="TextColor"
+                        Value="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"/>
+                <Setter Property="PlaceholderColor"
+                        Value="{AppThemeBinding Light={StaticResource TextPlaceholderLight}, Dark={StaticResource TextPlaceholderDark}}"/>
+                <Setter Property="BackgroundColor"
+                        Value="Transparent"/>
+                <Setter Property="FontSize"
+                        Value="12.5"/>
+                <Setter Property="MinimumHeightRequest"
+                        Value="34"/>
+            </Style>
+
+            <Style TargetType="Editor">
+                <Setter Property="TextColor"
+                        Value="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"/>
+                <Setter Property="PlaceholderColor"
+                        Value="{AppThemeBinding Light={StaticResource TextPlaceholderLight}, Dark={StaticResource TextPlaceholderDark}}"/>
+                <Setter Property="BackgroundColor"
+                        Value="Transparent"/>
+                <Setter Property="FontSize"
+                        Value="11.5"/>
+                <Setter Property="FontFamily"
+                        Value="Cascadia Mono, Consolas"/>
+            </Style>
+
+            <Style TargetType="Button">
+                <Setter Property="BackgroundColor"
+                        Value="{AppThemeBinding Light={StaticResource SurfaceAltLight}, Dark={StaticResource SurfaceAltDark}}"/>
+                <Setter Property="TextColor"
+                        Value="{AppThemeBinding Light={StaticResource TextPrimaryLight}, Dark={StaticResource TextPrimaryDark}}"/>
+                <Setter Property="FontSize"
+                        Value="12"/>
+                <Setter Property="CornerRadius"
+                        Value="6"/>
+                <Setter Property="Padding"
+                        Value="12,0"/>
+                <Setter Property="MinimumHeightRequest"
+                        Value="32"/>
+            </Style>
+
+            <Style TargetType="Switch">
+                <Setter Property="OnColor"
+                        Value="{StaticResource StatusOnline}"/>
+                <!-- Цвет ползунка в выключенном состоянии (Off) -->
+                <Setter Property="ThumbColor"
+                        Value="{AppThemeBinding Light=#52525B, Dark=#A1A1AA}"/>
+                <Style.Triggers>
+                    <!-- Цвет ползунка во включенном состоянии (On) -->
+                    <Trigger TargetType="Switch"
+                            Property="IsToggled"
+                            Value="True">
+                        <Setter Property="ThumbColor"
+                                Value="#FFFFFF"/>
+                    </Trigger>
+                </Style.Triggers>
+            </Style>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

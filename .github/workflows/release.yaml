@@ -22,6 +22,15 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: Pin .NET 10 SDK
+        shell: pwsh
+        run: |
+          $sdkVer = (dotnet --list-sdks | Where-Object { $_ -match '^10\.0\.' } | Sort-Object -Descending | Select-Object -First 1) -replace '\s+.*$',''
+          if ($sdkVer) {
+            @{ sdk = @{ version = $sdkVer; rollForward = "latestPatch" } } | ConvertTo-Json | Set-Content global.json
+          }
+          dotnet --version
+
       - name: Install .NET Workloads
         shell: pwsh
         run: dotnet workload install maui-windows

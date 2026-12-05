@@ -51,6 +51,7 @@ dotnet publish $ProjectFile `
     -r win-x64 `
     --self-contained true `
     -o $PublishDir
+if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
 Write-Host "[4/5] Очистка лишних локализаций WindowsAppSDK и символов..." -ForegroundColor Cyan
 Get-ChildItem -Path $PublishDir -Directory | Where-Object {

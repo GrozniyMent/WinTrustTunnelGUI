@@ -220,8 +220,17 @@ mkdir -p "$INSTALL_DIR/data/certs"
 cd "$INSTALL_DIR"
 
 if [[ "$BUILD_METHOD" == "1" ]]; then
+    log_info "$(msg "Получение актуальной версии TrustTunnel с GitHub..." "Fetching latest TrustTunnel version from GitHub...")"
+    LATEST_VER=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+        https://github.com/TrustTunnel/TrustTunnel/releases/latest \
+        | sed -n 's|.*/releases/tag/v\{0,1\}||p')
+    if [[ -z "$LATEST_VER" || "$LATEST_VER" == "null" ]]; then
+        log_err "$(msg "Не удалось определить последнюю версию TrustTunnel." "Failed to detect latest TrustTunnel version.")"
+    fi
+    log_ok "$(msg "Найдена версия: v${LATEST_VER}" "Found version: v${LATEST_VER}")"
+
     log_info "$(msg "Формирование чистого Dockerfile с официальным инсталлятором TrustTunnel..." "Creating clean Dockerfile with official TrustTunnel installer...")"
-    cat <<'EOF' > "$INSTALL_DIR/Dockerfile"
+    cat <<EOF > "$INSTALL_DIR/Dockerfile"
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl iproute2 openssl tar && \
@@ -229,9 +238,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 ENV USER=root
 
-RUN curl -fsSL https://raw.githubusercontent.com/TrustTunnel/TrustTunnel/refs/heads/master/scripts/install.sh | sh -s - && \
-    cp /opt/trusttunnel/trusttunnel_endpoint /bin/ && \
-    cp /opt/trusttunnel/setup_wizard /bin/
+RUN curl -fsSL https://raw.githubusercontent.com/TrustTunnel/TrustTunnel/refs/heads/master/scripts/install.sh | sh -s - -V ${LATEST_VER} && \
+    cp /opt/trusttunnel/trusttunnel_endpoint /bin/
 
 WORKDIR /trusttunnel_endpoint
 VOLUME /trusttunnel_endpoint
@@ -279,8 +287,8 @@ fi
 docker run --rm \
     -p 80:80 \
     -v "$INSTALL_DIR/data:/trusttunnel_endpoint" \
-    --entrypoint /bin/setup_wizard \
-    "$IMAGE_NAME" "${WIZARD_ARGS[@]}"
+    --entrypoint /bin/trusttunnel_endpoint \
+    "$IMAGE_NAME" --setup-wizard "${WIZARD_ARGS[@]}"
 
 if [[ "$CERT_MODE" == "2" && "$FAKE_SNI" != "$SERVER_DOMAIN" ]]; then
     log_info "$(msg "Добавление дополнительного TLS-хоста для Fake SNI ($FAKE_SNI)..." "Adding additional TLS host for Fake SNI ($FAKE_SNI)...")"

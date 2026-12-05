@@ -64,4 +64,10 @@
   <ItemGroup>
     <MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appicon.svg" Color="#09090B" />
   </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="Launcher\**" />
+    <EmbeddedResource Remove="Launcher\**" />
+    <None Remove="Launcher\**" />
+  </ItemGroup>
 </Project>

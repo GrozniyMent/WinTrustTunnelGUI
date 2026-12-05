@@ -2,9 +2,11 @@
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $ProjectRoot = Resolve-Path "$ScriptDir\.."
-$ProjectFile = "$ProjectRoot\TrustTunnelGui.csproj"
-$PublishDir  = "$ProjectRoot\bin\Publish\TrustTunnel"
-$DistDir     = "$ProjectRoot\bin\Dist"
+$ProjectFile     = "$ProjectRoot\TrustTunnelGui.csproj"
+$LauncherProject = "$ProjectRoot\Launcher\TrustTunnelLauncher.csproj"
+$PublishDir      = "$ProjectRoot\bin\Publish\TrustTunnel"
+$AppDir          = "$PublishDir\app"
+$DistDir         = "$ProjectRoot\bin\Dist"
 $ZipPath     = "$DistDir\TrustTunnel-win-x64-portable.zip"
 
 $TempDir = "$ScriptDir\temp_build"
@@ -42,21 +44,34 @@ Copy-Item $ttExe.FullName -Destination "$ProjectRoot\trusttunnel_client.exe" -Fo
 Write-Host "[2/5] Очистка старых сборок..." -ForegroundColor Cyan
 if (Test-Path $PublishDir) { Remove-Item $PublishDir -Recurse -Force }
 if (Test-Path $DistDir)    { Remove-Item $DistDir -Recurse -Force }
-New-Item -ItemType Directory -Path $DistDir | Out-Null
+New-Item -ItemType Directory -Path $AppDir -Force | Out-Null
+New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
 
-Write-Host "[3/5] Компиляция Release (ReadyToRun + Trimmed)..." -ForegroundColor Cyan
+Write-Host "[3/5] Компиляция Release (ReadyToRun + Trimmed + Native AOT Launcher)..." -ForegroundColor Cyan
 dotnet publish $ProjectFile `
     -c Release `
     -f net10.0-windows10.0.19041.0 `
     -r win-x64 `
     --self-contained true `
-    -o $PublishDir
+    -o $AppDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
+Write-Host " -> Компиляция Native AOT лаунчера (TrustTunnel.exe)..." -ForegroundColor Cyan
+$LauncherOut = "$TempDir\launcher_pub"
+dotnet publish $LauncherProject -c Release -r win-x64 -o $LauncherOut
+if ($LASTEXITCODE -ne 0) { throw "Launcher dotnet publish failed with exit code $LASTEXITCODE" }
+Copy-Item "$LauncherOut\TrustTunnel.exe" -Destination "$PublishDir\TrustTunnel.exe" -Force
+
 Write-Host "[4/5] Очистка лишних локализаций WindowsAppSDK и символов..." -ForegroundColor Cyan
-Get-ChildItem -Path $PublishDir -Directory | Where-Object {
-    $_.Name -match '^[a-z]{2}(-[A-Za-z]{2,4})?$' -and $_.Name -notin @('ru', 'ru-RU', 'en-US', 'zh-CN', 'zh-Hans')
-} | Remove-Item -Recurse -Force
+$KeepLocales = @('ru', 'ru-RU', 'en', 'en-US', 'zh', 'zh-CN', 'zh-Hans', 'zh-Hant')
+Get-ChildItem -Path $AppDir -Directory -Recurse |
+    Sort-Object { $_.FullName.Length } -Descending |
+    Where-Object {
+        $_.Name -match '^[a-z]{2}(-[A-Za-z]{2,4})?$' -and $_.Name -notin $KeepLocales
+    } |
+    ForEach-Object {
+        if (Test-Path $_.FullName) { Remove-Item $_.FullName -Recurse -Force }
+    }
 Get-ChildItem -Path $PublishDir -Include "*.pdb", "*.xml", "*.lib", "*.exp" -Recurse | Remove-Item -Force
 
 Write-Host "[5/5] Упаковка Portable-архива..." -ForegroundColor Cyan

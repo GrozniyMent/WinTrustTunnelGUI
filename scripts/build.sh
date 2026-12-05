@@ -4,7 +4,9 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 PROJECT_FILE="$PROJECT_ROOT/TrustTunnelGui.csproj"
+LAUNCHER_PROJECT="$PROJECT_ROOT/Launcher/TrustTunnelLauncher.csproj"
 PUBLISH_DIR="$PROJECT_ROOT/bin/Publish/TrustTunnel"
+APP_DIR="$PUBLISH_DIR/app"
 DIST_DIR="$PROJECT_ROOT/bin/Dist"
 ZIP_PATH="$DIST_DIR/TrustTunnel-win-x64-portable.zip"
 TEMP_DIR="$SCRIPT_DIR/temp_build"
@@ -38,20 +40,24 @@ find "$TEMP_DIR/tt_ext" -type f -name "trusttunnel_client.exe" -exec cp {} "$PRO
 
 echo -e "\033[0;36m[2/5] Очистка старых сборок...\033[0m"
 rm -rf "$PUBLISH_DIR" "$DIST_DIR"
-mkdir -p "$DIST_DIR"
+mkdir -p "$APP_DIR" "$DIST_DIR"
 
-echo -e "\033[0;36m[3/5] Компиляция Release (ReadyToRun + Trimmed)...\033[0m"
+echo -e "\033[0;36m[3/5] Компиляция Release (ReadyToRun + Trimmed + Native AOT Launcher)...\033[0m"
 dotnet publish "$PROJECT_FILE" \
     -c Release \
     -f net10.0-windows10.0.19041.0 \
     -r win-x64 \
     --self-contained true \
-    -o "$PUBLISH_DIR"
+    -o "$APP_DIR"
+
+echo " -> Компиляция Native AOT лаунчера (TrustTunnel.exe)..."
+dotnet publish "$LAUNCHER_PROJECT" -c Release -r win-x64 -o "$TEMP_DIR/launcher_pub"
+cp "$TEMP_DIR/launcher_pub/TrustTunnel.exe" "$PUBLISH_DIR/TrustTunnel.exe"
 
 echo -e "\033[0;36m[4/5] Очистка лишних локализаций WindowsAppSDK и символов...\033[0m"
-find "$PUBLISH_DIR" -maxdepth 1 -type d | while read -r dir; do
+find "$APP_DIR" -depth -type d | while read -r dir; do
     name=$(basename "$dir")
-    if [[ "$name" =~ ^[a-z]{2}(-[A-Za-z]{2,4})?$ ]] && [[ ! "$name" =~ ^(ru|ru-RU|en-US|zh-CN|zh-Hans)$ ]]; then
+    if [[ "$name" =~ ^[a-z]{2}(-[A-Za-z]{2,4})?$ ]] && [[ ! "$name" =~ ^(ru|ru-RU|en|en-US|zh|zh-CN|zh-Hans|zh-Hant)$ ]]; then
         rm -rf "$dir"
     fi
 done

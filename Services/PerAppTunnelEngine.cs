@@ -10,38 +10,96 @@ public sealed class PerAppTunnelEngine : IDisposable
 {
     private const int WINDIVERT_LAYER_NETWORK = 0;
     private const int WINDIVERT_LAYER_SOCKET = 3;
+    private const int WINDIVERT_EVENT_SOCKET_CONNECT = 1;
+    private const int WINDIVERT_SHUTDOWN_BOTH = 3;
     private const ulong WINDIVERT_FLAG_SNIFF = 1;
     private const ulong WINDIVERT_FLAG_RECV_ONLY = 4;
 
     private const int WINDIVERT_PARAM_QUEUE_LENGTH = 0;
+    private const int WINDIVERT_PARAM_QUEUE_TIME = 1;
     private const int WINDIVERT_PARAM_QUEUE_SIZE = 2;
 
     private static readonly ReadOnlyMemory<byte> Socks5AuthHello = new byte[] { 0x05, 0x01, 0x00 };
 
-    [StructLayout(LayoutKind.Sequential)]
-    private unsafe struct WinDivertAddress
+    [StructLayout(LayoutKind.Explicit, Size = 80)]
+    internal unsafe struct WinDivertAddress
     {
-        public long Timestamp;
-        public uint LayerEventFlags;
-        public ulong Reserved2;
-        public uint EndpointId;
-        public uint ParentEndpointId;
-        public uint ProcessId;
-        public fixed uint LocalAddr[4];
-        public fixed uint RemoteAddr[4];
-        public ushort LocalPort;
-        public ushort RemotePort;
-        public byte Protocol;
+        [FieldOffset(0)] public long Timestamp;
+        [FieldOffset(8)] public uint LayerEventFlags;
+        [FieldOffset(12)] public uint Reserved2;
+
+        // WINDIVERT_DATA_NETWORK
+        [FieldOffset(16)] public uint IfIdx;
+        [FieldOffset(20)] public uint SubIfIdx;
+
+        // WINDIVERT_DATA_SOCKET
+        [FieldOffset(16)] public ulong EndpointId;
+        [FieldOffset(24)] public ulong ParentEndpointId;
+        [FieldOffset(32)] public uint ProcessId;
+        [FieldOffset(36)] public fixed uint LocalAddr[4];
+        [FieldOffset(52)] public fixed uint RemoteAddr[4];
+        [FieldOffset(68)] public ushort LocalPort;
+        [FieldOffset(70)] public ushort RemotePort;
+        [FieldOffset(72)] public byte Protocol;
+
+        public byte Layer
+        {
+            get => (byte)(LayerEventFlags & 0xFFu);
+            set => LayerEventFlags = (LayerEventFlags & ~0xFFu) | value;
+        }
+
+        public byte Event
+        {
+            get => (byte)((LayerEventFlags >> 8) & 0xFFu);
+            set => LayerEventFlags = (LayerEventFlags & ~0xFF00u) | ((uint)value << 8);
+        }
+
+        public bool Sniffed
+        {
+            get => (LayerEventFlags & 0x00010000u) != 0;
+            set => LayerEventFlags = value ? (LayerEventFlags | 0x00010000u) : (LayerEventFlags & ~0x00010000u);
+        }
 
         public bool Outbound
         {
-            get => ((LayerEventFlags >> 16) & 0x02) != 0;
+            get => (LayerEventFlags & 0x00020000u) != 0;
             set => LayerEventFlags = value ? (LayerEventFlags | 0x00020000u) : (LayerEventFlags & ~0x00020000u);
         }
+
+        public bool Loopback
+        {
+            get => (LayerEventFlags & 0x00040000u) != 0;
+            set => LayerEventFlags = value ? (LayerEventFlags | 0x00040000u) : (LayerEventFlags & ~0x00040000u);
+        }
+
         public bool Impostor
         {
-            get => ((LayerEventFlags >> 16) & 0x08) != 0;
+            get => (LayerEventFlags & 0x00080000u) != 0;
             set => LayerEventFlags = value ? (LayerEventFlags | 0x00080000u) : (LayerEventFlags & ~0x00080000u);
+        }
+
+        public bool IPv6
+        {
+            get => (LayerEventFlags & 0x00100000u) != 0;
+            set => LayerEventFlags = value ? (LayerEventFlags | 0x00100000u) : (LayerEventFlags & ~0x00100000u);
+        }
+
+        public bool IPChecksum
+        {
+            get => (LayerEventFlags & 0x00200000u) != 0;
+            set => LayerEventFlags = value ? (LayerEventFlags | 0x00200000u) : (LayerEventFlags & ~0x00200000u);
+        }
+
+        public bool TCPChecksum
+        {
+            get => (LayerEventFlags & 0x00400000u) != 0;
+            set => LayerEventFlags = value ? (LayerEventFlags | 0x00400000u) : (LayerEventFlags & ~0x00400000u);
+        }
+
+        public bool UDPChecksum
+        {
+            get => (LayerEventFlags & 0x00800000u) != 0;
+            set => LayerEventFlags = value ? (LayerEventFlags | 0x00800000u) : (LayerEventFlags & ~0x00800000u);
         }
     }
 
@@ -58,6 +116,9 @@ public sealed class PerAppTunnelEngine : IDisposable
     private static extern bool WinDivertSetParam(IntPtr handle, int param, ulong value);
 
     [DllImport("WinDivert.dll", CallingConvention = CallingConvention.Cdecl, SetLastError = true)]
+    private static extern bool WinDivertShutdown(IntPtr handle, int how);
+
+    [DllImport("WinDivert.dll", CallingConvention = CallingConvention.Cdecl, SetLastError = true)]
     private static extern bool WinDivertClose(IntPtr handle);
 
     [DllImport("WinDivert.dll", CallingConvention = CallingConvention.Cdecl)]
@@ -65,7 +126,8 @@ public sealed class PerAppTunnelEngine : IDisposable
 
     private readonly HashSet<string> targetExes;
     private readonly IPEndPoint socksEndpoint;
-    private readonly string vpnServerIp;
+    private readonly List<IPAddress> excludedServerIps;
+    private readonly int trustTunnelClientPid;
     private readonly Action<string> log;
     private readonly int currentPid = Environment.ProcessId;
 
@@ -76,19 +138,41 @@ public sealed class PerAppTunnelEngine : IDisposable
     private IntPtr hNet = IntPtr.Zero;
     private TcpListener? proxyListener;
     private ushort proxyPort;
+    private string? firewallRuleName;
     private volatile bool running;
+    private long lastSendErrorTick;
 
     public long TotalRx;
     public long TotalTx;
 
-    public PerAppTunnelEngine(IEnumerable<string> apps, IPEndPoint socksEp, string serverIp, Action<string> logger)
+    public PerAppTunnelEngine(
+        IEnumerable<string> apps,
+        IPEndPoint socksEp,
+        IEnumerable<IPAddress> excludedIps,
+        int clientPid,
+        Action<string> logger)
     {
         targetExes = new HashSet<string>(
             apps.Select(a => Path.GetFileNameWithoutExtension(a.Trim())),
             StringComparer.OrdinalIgnoreCase);
         socksEndpoint = socksEp;
-        vpnServerIp = serverIp;
+        excludedServerIps = excludedIps
+            .Where(ip => ip.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ip) && !ip.Equals(IPAddress.Any))
+            .Distinct()
+            .ToList();
+        trustTunnelClientPid = clientPid;
         log = logger;
+    }
+
+    internal static string BuildNetworkFilter(ushort proxyPort, IEnumerable<IPAddress> excludedIps)
+    {
+        var validIpv4s = excludedIps
+            .Where(ip => ip.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ip) && !ip.Equals(IPAddress.Any))
+            .Select(ip => ip.ToString())
+            .Distinct(StringComparer.Ordinal);
+
+        string dstExclusions = string.Concat(validIpv4s.Select(ip => $" and ip.DstAddr != {ip}"));
+        return $"ip and tcp and !impostor and outbound and ((!loopback{dstExclusions}) or tcp.SrcPort == {proxyPort})";
     }
 
     public void Start()
@@ -104,28 +188,34 @@ public sealed class PerAppTunnelEngine : IDisposable
         proxyListener.Start();
         proxyPort = (ushort)((IPEndPoint)proxyListener.LocalEndpoint).Port;
 
-        hSocket = WinDivertOpen("tcp and outbound and !loopback", WINDIVERT_LAYER_SOCKET, 1000, WINDIVERT_FLAG_SNIFF | WINDIVERT_FLAG_RECV_ONLY);
+        firewallRuleName = $"TrustTunnel_PerApp_{proxyPort}";
+        Win32Interop.AddTempInboundFirewallRule(firewallRuleName, proxyPort);
+
+        hSocket = WinDivertOpen("tcp and !loopback", WINDIVERT_LAYER_SOCKET, 1000, WINDIVERT_FLAG_SNIFF | WINDIVERT_FLAG_RECV_ONLY);
         if (hSocket == IntPtr.Zero || hSocket == new IntPtr(-1))
         {
-            log($"[!] WinDivert SOCKET error: {Marshal.GetLastWin32Error()}");
-            return;
+            log($"[!] WinDivert SOCKET warning: {Marshal.GetLastWin32Error()}");
+            hSocket = IntPtr.Zero;
         }
 
-        string netFilter = $"ip and tcp and ((outbound and !loopback and ip.DstAddr != {vpnServerIp}) or (outbound and tcp.SrcPort == {proxyPort}))";
+        string netFilter = BuildNetworkFilter(proxyPort, excludedServerIps);
         hNet = WinDivertOpen(netFilter, WINDIVERT_LAYER_NETWORK, 1000, 0);
         if (hNet == IntPtr.Zero || hNet == new IntPtr(-1))
         {
             log($"[!] WinDivert NETWORK error: {Marshal.GetLastWin32Error()}");
-            WinDivertClose(hSocket);
+            hNet = IntPtr.Zero;
+            Dispose();
             return;
         }
 
         WinDivertSetParam(hNet, WINDIVERT_PARAM_QUEUE_LENGTH, 8192);
+        WinDivertSetParam(hNet, WINDIVERT_PARAM_QUEUE_TIME, 2000);
         WinDivertSetParam(hNet, WINDIVERT_PARAM_QUEUE_SIZE, 8 * 1024 * 1024);
 
         running = true;
         _ = AcceptProxyLoopAsync();
-        new Thread(SocketTrackerLoop) { IsBackground = true, Name = "WD_SocketTracker", Priority = ThreadPriority.AboveNormal }.Start();
+        if (hSocket != IntPtr.Zero)
+            new Thread(SocketTrackerLoop) { IsBackground = true, Name = "WD_SocketTracker", Priority = ThreadPriority.AboveNormal }.Start();
         new Thread(NetworkRedirectLoop) { IsBackground = true, Name = "WD_NetRedirect", Priority = ThreadPriority.Highest }.Start();
 
         log($"[*] Per-App мост запущен (:{proxyPort} -> {socksEndpoint})");
@@ -133,7 +223,9 @@ public sealed class PerAppTunnelEngine : IDisposable
 
     private bool IsTargetProcess(uint pid)
     {
-        if (pid <= 4 || pid == currentPid) return false;
+        if (pid <= 4 || pid == currentPid || (trustTunnelClientPid > 0 && pid == trustTunnelClientPid))
+            return false;
+
         long now = Environment.TickCount64;
 
         if (pidCache.TryGetValue(pid, out var cached) && now < cached.ExpireTick)
@@ -154,15 +246,18 @@ public sealed class PerAppTunnelEngine : IDisposable
         WinDivertAddress addr;
         while (running)
         {
-            if (!WinDivertRecv(hSocket, null, 0, null, &addr)) continue;
-            if (addr.LocalPort > 0 && addr.RemotePort > 0 && IsTargetProcess(addr.ProcessId))
+            if (!WinDivertRecv(hSocket, null, 0, null, &addr))
             {
-                ushort srcPortHost = addr.LocalPort;
-                ushort dstPortNet = (ushort)((addr.RemotePort >> 8) | (addr.RemotePort << 8));
-                natTable[srcPortHost] = (addr.RemoteAddr[0], dstPortNet, addr.LocalAddr[0]);
+                if (!running) break;
+                continue;
             }
+
+            if (addr.Event == WINDIVERT_EVENT_SOCKET_CONNECT && addr.ProcessId > 4)
+                IsTargetProcess(addr.ProcessId);
         }
     }
+
+    private static ushort Swap16(ushort val) => (ushort)((val >> 8) | (val << 8));
 
     private unsafe void NetworkRedirectLoop()
     {
@@ -171,14 +266,18 @@ public sealed class PerAppTunnelEngine : IDisposable
         {
             WinDivertAddress addr;
             uint recvLen;
-            ushort proxyPortNet = (ushort)((proxyPort >> 8) | (proxyPort << 8));
+            ushort proxyPortNet = Swap16(proxyPort);
 
             while (running)
             {
-                if (!WinDivertRecv(hNet, pBuf, (uint)buffer.Length, &recvLen, &addr)) continue;
+                if (!WinDivertRecv(hNet, pBuf, (uint)buffer.Length, &recvLen, &addr))
+                {
+                    if (!running) break;
+                    continue;
+                }
 
                 int ipHdrLen = (pBuf[0] & 0x0F) * 4;
-                if (recvLen < ipHdrLen + 20)
+                if (ipHdrLen < 20 || recvLen < ipHdrLen + 20)
                 {
                     WinDivertSend(hNet, pBuf, recvLen, null, &addr);
                     continue;
@@ -188,34 +287,68 @@ public sealed class PerAppTunnelEngine : IDisposable
                 uint* pDstIp = (uint*)(pBuf + 16);
                 ushort* pSrcPort = (ushort*)(pBuf + ipHdrLen);
                 ushort* pDstPort = (ushort*)(pBuf + ipHdrLen + 2);
-                ushort srcPortHost = (ushort)((*pSrcPort >> 8) | (*pSrcPort << 8));
+                ushort srcPortHost = Swap16(*pSrcPort);
+                byte tcpFlags = pBuf[ipHdrLen + 13];
+                bool modified = false;
 
                 if (*pSrcPort == proxyPortNet)
                 {
-                    ushort clientPortHost = (ushort)((*pDstPort >> 8) | (*pDstPort << 8));
+                    ushort clientPortHost = Swap16(*pDstPort);
                     if (natTable.TryGetValue(clientPortHost, out var nat))
                     {
                         *pSrcIp = nat.DstIp;
                         *pDstIp = nat.LocalIp;
                         *pSrcPort = nat.DstPort;
                         addr.Outbound = false;
-                        addr.Impostor = true;
+                        addr.Loopback = false;
+                        addr.IPChecksum = false;
+                        addr.TCPChecksum = false;
                         WinDivertHelperCalcChecksums(pBuf, recvLen, &addr, 0);
+                        modified = true;
                     }
                 }
-                else if (natTable.TryGetValue(srcPortHost, out _))
+                else
                 {
-                    natTable[srcPortHost] = (*pDstIp, *pDstPort, *pSrcIp);
-                    uint origSrcIp = *pSrcIp;
-                    *pSrcIp = *pDstIp;
-                    *pDstIp = origSrcIp;
-                    *pDstPort = proxyPortNet;
-                    addr.Outbound = false;
-                    addr.Impostor = true;
-                    WinDivertHelperCalcChecksums(pBuf, recvLen, &addr, 0);
+                    if ((tcpFlags & 0x12) == 0x02) // TCP SYN
+                    {
+                        if (Win32Interop.TryGetTcpConnectionOwnerPid(*pSrcIp, *pSrcPort, *pDstIp, *pDstPort, out uint pid) &&
+                            IsTargetProcess(pid))
+                        {
+                            natTable[srcPortHost] = (*pDstIp, *pDstPort, *pSrcIp);
+                        }
+                        else
+                        {
+                            natTable.TryRemove(srcPortHost, out _);
+                        }
+                    }
+
+                    if (natTable.TryGetValue(srcPortHost, out _))
+                    {
+                        natTable[srcPortHost] = (*pDstIp, *pDstPort, *pSrcIp);
+                        uint origSrcIp = *pSrcIp;
+                        *pSrcIp = *pDstIp;
+                        *pDstIp = origSrcIp;
+                        *pDstPort = proxyPortNet;
+                        addr.Outbound = false;
+                        addr.Loopback = false;
+                        addr.IPChecksum = false;
+                        addr.TCPChecksum = false;
+                        WinDivertHelperCalcChecksums(pBuf, recvLen, &addr, 0);
+                        modified = true;
+                    }
                 }
 
-                WinDivertSend(hNet, pBuf, recvLen, null, &addr);
+                // Критично для пакетов с NIC Checksum Offload, иначе Windows/драйвер отбросит весь нецелевой трафик
+                if (!modified && (!addr.IPChecksum || !addr.TCPChecksum))
+                    WinDivertHelperCalcChecksums(pBuf, recvLen, &addr, 0);
+
+                if (!WinDivertSend(hNet, pBuf, recvLen, null, &addr) && running)
+                {
+                    long now = Environment.TickCount64;
+                    long prev = Interlocked.Read(ref lastSendErrorTick);
+                    if (now - prev >= 5000 && Interlocked.CompareExchange(ref lastSendErrorTick, now, prev) == prev)
+                        log($"[!] WinDivertSend error: {Marshal.GetLastWin32Error()}");
+                }
             }
         }
     }
@@ -236,29 +369,48 @@ public sealed class PerAppTunnelEngine : IDisposable
     private async Task HandleProxiedClientAsync(TcpClient appClient)
     {
         ushort clientPort = 0;
+        (uint DstIp, ushort DstPort, uint LocalIp) nat = default;
+        bool hasNat = false;
+
         using (appClient)
         {
             appClient.NoDelay = true;
             if (appClient.Client.RemoteEndPoint is not IPEndPoint clientEp) return;
             clientPort = (ushort)clientEp.Port;
 
-            if (!natTable.TryGetValue(clientPort, out var nat)) return;
+            if (!natTable.TryGetValue(clientPort, out nat)) return;
+            hasNat = true;
 
-            ushort targetPort = (ushort)((nat.DstPort >> 8) | (nat.DstPort << 8));
+            ushort targetPort = Swap16(nat.DstPort);
 
             using var socksClient = new TcpClient { NoDelay = true };
             try
             {
-                await socksClient.ConnectAsync(socksEndpoint);
+                for (int attempt = 0; attempt < 5; attempt++)
+                {
+                    try
+                    {
+                        await socksClient.ConnectAsync(socksEndpoint);
+                        break;
+                    }
+                    catch (SocketException) when (attempt < 4 && running)
+                    {
+                        await Task.Delay(150);
+                    }
+                }
+
+                if (!socksClient.Connected) return;
+
                 var sStream = socksClient.GetStream();
                 var aStream = appClient.GetStream();
 
                 await sStream.WriteAsync(Socks5AuthHello);
 
-                byte[] scratch = ArrayPool<byte>.Shared.Rent(16);
+                byte[] scratch = ArrayPool<byte>.Shared.Rent(32);
                 try
                 {
-                    if (await sStream.ReadAsync(scratch.AsMemory(0, 2)) != 2 || scratch[1] != 0x00)
+                    await sStream.ReadExactlyAsync(scratch.AsMemory(0, 2));
+                    if (scratch[0] != 0x05 || scratch[1] != 0x00)
                         return;
 
                     scratch[0] = 0x05;
@@ -271,8 +423,36 @@ public sealed class PerAppTunnelEngine : IDisposable
 
                     await sStream.WriteAsync(scratch.AsMemory(0, 10));
 
-                    if (await sStream.ReadAsync(scratch.AsMemory(0, 10)) < 10 || scratch[1] != 0x00)
+                    await sStream.ReadExactlyAsync(scratch.AsMemory(0, 4));
+                    if (scratch[1] != 0x00)
                         return;
+
+                    switch (scratch[3])
+                    {
+                        case 0x01: // IPv4 (4 + 2)
+                            await sStream.ReadExactlyAsync(scratch.AsMemory(0, 6));
+                            break;
+                        case 0x04: // IPv6 (16 + 2)
+                            await sStream.ReadExactlyAsync(scratch.AsMemory(0, 18));
+                            break;
+                        case 0x03: // Domain (1 + len + 2)
+                        {
+                            await sStream.ReadExactlyAsync(scratch.AsMemory(0, 1));
+                            int domainLen = scratch[0];
+                            byte[] domainBuf = ArrayPool<byte>.Shared.Rent(domainLen + 2);
+                            try
+                            {
+                                await sStream.ReadExactlyAsync(domainBuf.AsMemory(0, domainLen + 2));
+                            }
+                            finally
+                            {
+                                ArrayPool<byte>.Shared.Return(domainBuf);
+                            }
+                            break;
+                        }
+                        default:
+                            return;
+                    }
                 }
                 finally
                 {
@@ -288,6 +468,15 @@ public sealed class PerAppTunnelEngine : IDisposable
             {
                 try { socksClient.Close(); } catch { }
                 try { appClient.Close(); } catch { }
+                if (hasNat)
+                {
+                    var capturedNat = nat;
+                    _ = Task.Delay(2000).ContinueWith(_t =>
+                    {
+                        if (natTable.TryGetValue(clientPort, out var current) && current == capturedNat)
+                            natTable.TryRemove(clientPort, out _);
+                    });
+                }
             }
         }
     }
@@ -316,10 +505,27 @@ public sealed class PerAppTunnelEngine : IDisposable
     {
         running = false;
         try { proxyListener?.Stop(); } catch { }
-        if (hSocket != IntPtr.Zero && hSocket != new IntPtr(-1)) WinDivertClose(hSocket);
-        if (hNet != IntPtr.Zero && hNet != new IntPtr(-1)) WinDivertClose(hNet);
+
+        if (hSocket != IntPtr.Zero && hSocket != new IntPtr(-1))
+        {
+            try { WinDivertShutdown(hSocket, WINDIVERT_SHUTDOWN_BOTH); } catch { }
+            try { WinDivertClose(hSocket); } catch { }
+        }
+        if (hNet != IntPtr.Zero && hNet != new IntPtr(-1))
+        {
+            try { WinDivertShutdown(hNet, WINDIVERT_SHUTDOWN_BOTH); } catch { }
+            try { WinDivertClose(hNet); } catch { }
+        }
+
         hSocket = IntPtr.Zero;
         hNet = IntPtr.Zero;
+
+        if (!string.IsNullOrEmpty(firewallRuleName))
+        {
+            Win32Interop.RemoveTempFirewallRule(firewallRuleName);
+            firewallRuleName = null;
+        }
+
         natTable.Clear();
         pidCache.Clear();
     }

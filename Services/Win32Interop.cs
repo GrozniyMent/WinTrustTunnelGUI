@@ -69,6 +69,32 @@ public static class Win32Interop
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern unsafe bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, char* lpExeName, ref uint lpdwSize);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AttachConsole(uint dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    private static extern bool FreeConsole();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GenerateConsoleCtrlEvent(uint dwCtrlEvent, uint dwProcessGroupId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetConsoleCtrlHandler(IntPtr handlerRoutine, bool add);
+
+    [DllImport("iphlpapi.dll", SetLastError = true)]
+    private static extern uint GetExtendedTcpTable(IntPtr pTcpTable, ref int pdwSize, bool bOrder, int ulAf, int tableClass, uint reserved);
+
+    private const uint CTRL_C_EVENT = 0;
+    private const uint CTRL_BREAK_EVENT = 1;
+    private const int AF_INET = 2;
+    private const int TCP_TABLE_OWNER_PID_CONNECTIONS = 4;
+    private const uint ERROR_INSUFFICIENT_BUFFER = 122;
+
+    private static readonly object ConsoleCtrlLock = new();
+    private static readonly object TcpTableLock = new();
+    private static IntPtr tcpTableBuffer = Marshal.AllocHGlobal(65536);
+    private static int tcpTableBufferSize = 65536;
+
     private static readonly IntPtr JobHandle;
 
     static Win32Interop()
@@ -115,6 +141,137 @@ public static class Win32Interop
     {
         if (JobHandle != IntPtr.Zero)
             AssignProcessToJobObject(JobHandle, process.Handle);
+    }
+
+    public static bool TryStopProcessGracefully(Process proc, int timeoutMs = 3000)
+    {
+        try
+        {
+            if (proc.HasExited) return true;
+
+            lock (ConsoleCtrlLock)
+            {
+                if (proc.HasExited) return true;
+
+                // Защита текущего GUI-процесса от собственного CTRL_C/CTRL_BREAK
+                SetConsoleCtrlHandler(IntPtr.Zero, true);
+                try
+                {
+                    FreeConsole();
+                    if (AttachConsole((uint)proc.Id))
+                    {
+                        SetConsoleCtrlHandler(IntPtr.Zero, true);
+                        if (!GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0))
+                            GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0);
+                        Thread.Sleep(50);
+                    }
+                }
+                finally
+                {
+                    try { FreeConsole(); } catch { }
+                    try { SetConsoleCtrlHandler(IntPtr.Zero, false); } catch { }
+                }
+            }
+
+            return proc.WaitForExit(timeoutMs) || proc.HasExited;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static unsafe bool TryGetTcpConnectionOwnerPid(
+        uint localAddrNet,
+        ushort localPortNet,
+        uint remoteAddrNet,
+        ushort remotePortNet,
+        out uint pid)
+    {
+        pid = 0;
+
+        lock (TcpTableLock)
+        {
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                int size = tcpTableBufferSize;
+                uint res = GetExtendedTcpTable(tcpTableBuffer, ref size, false, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
+                if (res == ERROR_INSUFFICIENT_BUFFER)
+                {
+                    int newSize = Math.Max(size + 4096, tcpTableBufferSize * 2);
+                    Marshal.FreeHGlobal(tcpTableBuffer);
+                    tcpTableBuffer = Marshal.AllocHGlobal(newSize);
+                    tcpTableBufferSize = newSize;
+                    continue;
+                }
+
+                if (res != 0)
+                    return false;
+
+                byte* pBase = (byte*)tcpTableBuffer;
+                uint count = *(uint*)pBase;
+                uint fallbackPid = 0;
+
+                // MIB_TCPTABLE_OWNER_PID: DWORD dwNumEntries + MIB_TCPROW_OWNER_PID[count] (24 байта на запись)
+                for (uint i = 0; i < count; i++)
+                {
+                    byte* row = pBase + 4 + (i * 24);
+                    uint rowLocalAddr = *(uint*)(row + 4);
+                    ushort rowLocalPort = (ushort)(*(uint*)(row + 8));
+                    uint rowRemoteAddr = *(uint*)(row + 12);
+                    ushort rowRemotePort = (ushort)(*(uint*)(row + 16));
+                    uint rowPid = *(uint*)(row + 20);
+
+                    if (rowPid == 0 || rowLocalPort != localPortNet)
+                        continue;
+
+                    if (rowLocalAddr == localAddrNet &&
+                        rowRemoteAddr == remoteAddrNet &&
+                        rowRemotePort == remotePortNet)
+                    {
+                        pid = rowPid;
+                        return true;
+                    }
+
+                    if (fallbackPid == 0 && (rowLocalAddr == localAddrNet || rowLocalAddr == 0))
+                        fallbackPid = rowPid;
+                }
+
+                if (fallbackPid != 0)
+                {
+                    pid = fallbackPid;
+                    return true;
+                }
+
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    public static void AddTempInboundFirewallRule(string ruleName, ushort port)
+    {
+        RunNetsh($"advfirewall firewall delete rule name=\"{ruleName}\"");
+        RunNetsh($"advfirewall firewall add rule name=\"{ruleName}\" dir=in action=allow protocol=TCP localport={port} profile=any");
+    }
+
+    public static void RemoveTempFirewallRule(string ruleName)
+        => RunNetsh($"advfirewall firewall delete rule name=\"{ruleName}\"");
+
+    private static void RunNetsh(string args)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("netsh", args)
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false
+            };
+            using var proc = Process.Start(psi);
+            proc?.WaitForExit(2000);
+        }
+        catch { }
     }
 
     public static void ExtractEmbeddedBinaries(Action<string>? logger = null)

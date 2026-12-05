@@ -349,18 +349,19 @@ CRP_VALUE=$(grep -E '^[[:space:]]*client_random(_prefix)?[[:space:]]*=' "$CLIENT
 
 docker kill -s HUP "$CONTAINER_NAME" >/dev/null 2>&1 || docker restart "$CONTAINER_NAME" >/dev/null 2>&1
 
-RAW_DEEPLINK=$(docker exec "$CONTAINER_NAME" /bin/trusttunnel_endpoint vpn.toml hosts.toml \
-    -c "$VPN_USER" -a "$CONNECT_TARGET" 2>/dev/null | grep -E "^tt://" | tr -d '\r\n' || true)
+DEEPLINK_FLAGS=("-c" "$VPN_USER" "-a" "$CONNECT_TARGET")
+RAW_DEEPLINK=""
+if [[ -n "$CRP_VALUE" ]]; then
+    RAW_DEEPLINK=$(docker exec "$CONTAINER_NAME" /bin/trusttunnel_endpoint vpn.toml hosts.toml \
+        "${DEEPLINK_FLAGS[@]}" --client-random-prefix "${CRP_VALUE%%/*}" 2>/dev/null | grep -E "^tt://" | tr -d '\r\n' || true)
+fi
+if [[ -z "$RAW_DEEPLINK" ]]; then
+    RAW_DEEPLINK=$(docker exec "$CONTAINER_NAME" /bin/trusttunnel_endpoint vpn.toml hosts.toml \
+        "${DEEPLINK_FLAGS[@]}" 2>/dev/null | grep -E "^tt://" | tr -d '\r\n' || true)
+fi
 
 if [[ -n "$RAW_DEEPLINK" ]]; then
     DEEPLINK="$RAW_DEEPLINK"
-    if [[ -n "$CRP_VALUE" && "$DEEPLINK" != *"client_random"* ]]; then
-        if [[ "$DEEPLINK" == *"?"* ]]; then
-            DEEPLINK="${DEEPLINK}&client_random=${CRP_VALUE}"
-        else
-            DEEPLINK="${DEEPLINK}?client_random=${CRP_VALUE}"
-        fi
-    fi
 else
     DEEPLINK="$(msg "См. файл $CLIENT_TOML" "See file $CLIENT_TOML")"
 fi

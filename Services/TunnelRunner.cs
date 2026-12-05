@@ -22,7 +22,9 @@ public sealed class TunnelRunner : IDisposable
     private long baselineRx;
     private long baselineTx;
     private bool hasBaseline;
-    private bool isIntentionalDisconnect;
+    private volatile bool isIntentionalDisconnect;
+    private long processStartTick;
+    private int consecutiveQuickExits;
 
     public bool IsRunning
     {
@@ -64,6 +66,12 @@ public sealed class TunnelRunner : IDisposable
     }
 
     public bool Start(AppSettings settings, string binPath)
+    {
+        consecutiveQuickExits = 0;
+        return StartCore(settings, binPath);
+    }
+
+    private bool StartCore(AppSettings settings, string binPath)
     {
         try
         {
@@ -131,9 +139,10 @@ public sealed class TunnelRunner : IDisposable
             var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
             proc.OutputDataReceived += (_, e) => { if (e.Data != null) OnLog?.Invoke(e.Data); };
             proc.ErrorDataReceived += (_, e) => { if (e.Data != null) OnLog?.Invoke(e.Data); };
-            proc.Exited += async (_, _) => await HandleProcessExitedAsync(settings, binPath);
+            proc.Exited += async (_, _) => await HandleProcessExitedAsync(proc, settings, binPath);
 
             clientProcess = proc;
+            processStartTick = Environment.TickCount64;
             proc.Start();
             Win32Interop.TrackProcess(proc);
             proc.BeginOutputReadLine();
@@ -144,12 +153,9 @@ public sealed class TunnelRunner : IDisposable
             if (settings.ModeIndex == 1)
             {
                 var apps = settings.TargetProcesses.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                string rawFirstAddr = settings.Addresses.Split(',', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
-                int colonIdx = rawFirstAddr.IndexOf(':');
-                string serverIp = colonIdx > 0 ? rawFirstAddr[..colonIdx].Trim() : rawFirstAddr;
-                if (string.IsNullOrWhiteSpace(serverIp)) serverIp = "0.0.0.0";
+                var serverIpv4s = ResolveServerIpv4Addresses(settings.Addresses, settings.Hostname);
 
-                perAppEngine = new PerAppTunnelEngine(apps, userSocksEp, serverIp, msg => OnLog?.Invoke(msg));
+                perAppEngine = new PerAppTunnelEngine(apps, userSocksEp, serverIpv4s, proc.Id, msg => OnLog?.Invoke(msg));
                 perAppEngine.Start();
             }
             else if (settings.ModeIndex == 2 && internalSocksEp != null)
@@ -169,7 +175,6 @@ public sealed class TunnelRunner : IDisposable
             try { oldCts?.Cancel(); oldCts?.Dispose(); } catch { }
 
             _ = RunTrafficLoopAsync(settings.ModeIndex, existingAdapterIds, cts.Token);
-            _ = RunPingWatchdogAsync(cts.Token);
             return true;
         }
         catch (Exception ex)
@@ -179,6 +184,63 @@ public sealed class TunnelRunner : IDisposable
             OnStateChanged?.Invoke(false);
             return false;
         }
+    }
+
+    internal static List<IPAddress> ResolveServerIpv4Addresses(string addresses, string? fallbackHostname = null)
+    {
+        var result = new List<IPAddress>();
+        var seen = new HashSet<IPAddress>();
+
+        void AddHostOrIp(string rawEntry)
+        {
+            string entry = rawEntry.Trim().Trim('"', '\'');
+            if (string.IsNullOrWhiteSpace(entry)) return;
+
+            string host;
+            if (entry.StartsWith('['))
+            {
+                int closeBracket = entry.IndexOf(']');
+                host = closeBracket > 1 ? entry[1..closeBracket] : entry;
+            }
+            else if (IPAddress.TryParse(entry, out _))
+            {
+                host = entry;
+            }
+            else
+            {
+                int firstColon = entry.IndexOf(':');
+                int lastColon = entry.LastIndexOf(':');
+                host = firstColon > 0 && firstColon == lastColon ? entry[..lastColon].Trim() : entry;
+            }
+
+            if (IPAddress.TryParse(host, out var parsed))
+            {
+                if (parsed.AddressFamily == AddressFamily.InterNetwork && seen.Add(parsed))
+                    result.Add(parsed);
+                return;
+            }
+
+            try
+            {
+                foreach (var ip in Dns.GetHostAddresses(host))
+                {
+                    if (ip.AddressFamily == AddressFamily.InterNetwork && seen.Add(ip))
+                        result.Add(ip);
+                }
+            }
+            catch { }
+        }
+
+        if (!string.IsNullOrWhiteSpace(addresses))
+        {
+            foreach (string item in addresses.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                AddHostOrIp(item);
+        }
+
+        if (result.Count == 0 && !string.IsNullOrWhiteSpace(fallbackHostname))
+            AddHostOrIp(fallbackHostname);
+
+        return result;
     }
 
     private static int GetAvailableLoopbackPort(int avoidPort)
@@ -247,7 +309,7 @@ public sealed class TunnelRunner : IDisposable
         {
             try
             {
-                if (!proc.HasExited)
+                if (!proc.HasExited && !Win32Interop.TryStopProcessGracefully(proc, 3000) && !proc.HasExited)
                 {
                     proc.Kill(entireProcessTree: true);
                     proc.WaitForExit(800);
@@ -264,29 +326,55 @@ public sealed class TunnelRunner : IDisposable
         {
             foreach (var p in Process.GetProcessesByName("trusttunnel_client"))
             {
-                try { p.Kill(entireProcessTree: true); } catch { }
+                try
+                {
+                    if (!p.HasExited && !Win32Interop.TryStopProcessGracefully(p, 1500) && !p.HasExited)
+                        p.Kill(entireProcessTree: true);
+                }
+                catch { }
                 finally { p.Dispose(); }
             }
         }
         catch { }
     }
 
-    private async Task HandleProcessExitedAsync(AppSettings settings, string binPath)
+    private async Task HandleProcessExitedAsync(Process exitedProc, AppSettings settings, string binPath)
     {
         try
         {
+            if (clientProcess != null && !ReferenceEquals(clientProcess, exitedProc))
+                return;
+
+            int exitCode = 0;
+            try { exitCode = exitedProc.ExitCode; } catch { }
+            long uptimeMs = Environment.TickCount64 - processStartTick;
+
             CleanupCurrentSession();
             OnStateChanged?.Invoke(false);
             OnTrafficSnapshot?.Invoke(new TrafficSnapshot(0, 0, 0, 0, "IDLE"));
 
             if (!isIntentionalDisconnect)
             {
+                if (exitCode != 0)
+                    OnLog?.Invoke($"[!] Процесс trusttunnel_client завершился с кодом {exitCode}.");
+
+                if (uptimeMs > 15000)
+                    consecutiveQuickExits = 0;
+                else
+                    consecutiveQuickExits++;
+
+                if (consecutiveQuickExits >= 3)
+                {
+                    OnLog?.Invoke("[!] Слишком много быстрых сбоев подряд. Автопереподключение остановлено.");
+                    return;
+                }
+
                 OnLog?.Invoke("[!] Обрыв соединения. Реконнект через 5 сек...");
                 await Task.Delay(5000);
                 if (!isIntentionalDisconnect && clientProcess == null)
                 {
                     OnLog?.Invoke("[*] Переподключение...");
-                    Start(settings, binPath);
+                    StartCore(settings, binPath);
                 }
             }
             else
@@ -410,34 +498,6 @@ public sealed class TunnelRunner : IDisposable
 
         string status = $"{tag}  ↓ {FormatBytes(rxSpeed)}/s   ↑ {FormatBytes(txSpeed)}/s";
         OnTrafficSnapshot?.Invoke(new TrafficSnapshot(rxSpeed, txSpeed, totalRx, totalTx, status));
-    }
-
-    private async Task RunPingWatchdogAsync(CancellationToken token)
-    {
-        try
-        {
-            using var pinger = new Ping();
-            int fails = 0;
-            await Task.Delay(10000, token);
-            while (!token.IsCancellationRequested)
-            {
-                await Task.Delay(5000, token);
-                try
-                {
-                    var reply = await pinger.SendPingAsync(IPAddress.Parse("1.1.1.1"), 2000);
-                    fails = reply.Status == IPStatus.Success ? 0 : fails + 1;
-                }
-                catch { fails++; }
-
-                if (fails >= 3 && IsRunning)
-                {
-                    OnLog?.Invoke("[!] Watchdog: нет пинга, перезапуск...");
-                    try { clientProcess?.Kill(entireProcessTree: true); } catch { }
-                    break;
-                }
-            }
-        }
-        catch { }
     }
 
     public static string FormatBytes(long bytes)

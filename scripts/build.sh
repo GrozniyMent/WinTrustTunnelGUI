@@ -20,8 +20,8 @@ cp "$TEMP_DIR/wintun_ext/wintun/bin/amd64/wintun.dll" "$PROJECT_ROOT/"
 echo " -> WinDivert 2.2.2"
 curl -sL "https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip" -o "$TEMP_DIR/windivert.zip"
 unzip -q "$TEMP_DIR/windivert.zip" -d "$TEMP_DIR/windivert_ext"
-cp "$TEMP_DIR/windivert_ext/x64/WinDivert.dll" "$PROJECT_ROOT/"
-cp "$TEMP_DIR/windivert_ext/x64/WinDivert64.sys" "$PROJECT_ROOT/"
+cp "$TEMP_DIR/windivert_ext/WinDivert-2.2.2-A/x64/WinDivert.dll" "$PROJECT_ROOT/"
+cp "$TEMP_DIR/windivert_ext/WinDivert-2.2.2-A/x64/WinDivert64.sys" "$PROJECT_ROOT/"
 
 echo " -> trusttunnel_client.exe (поиск Windows x64...)"
 

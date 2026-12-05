@@ -23,8 +23,8 @@ Copy-Item "$TempDir\wintun_ext\wintun\bin\amd64\wintun.dll" -Destination $Projec
 Write-Host " -> WinDivert 2.2.2"
 Invoke-WebRequest "https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip" -OutFile "$TempDir\windivert.zip"
 Expand-Archive "$TempDir\windivert.zip" -DestinationPath "$TempDir\windivert_ext" -Force
-Copy-Item "$TempDir\windivert_ext\x64\WinDivert.dll" -Destination $ProjectRoot -Force
-Copy-Item "$TempDir\windivert_ext\x64\WinDivert64.sys" -Destination $ProjectRoot -Force
+Copy-Item "$TempDir\windivert_ext\WinDivert-2.2.2-A\x64\WinDivert.dll" -Destination $ProjectRoot -Force
+Copy-Item "$TempDir\windivert_ext\WinDivert-2.2.2-A\x64\WinDivert64.sys" -Destination $ProjectRoot -Force
 
 # trusttunnel_client.exe
 Write-Host " -> trusttunnel_client.exe (поиск Windows x64...)"

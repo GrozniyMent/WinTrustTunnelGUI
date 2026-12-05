@@ -84,16 +84,46 @@ public static class Win32Interop
     [DllImport("iphlpapi.dll", SetLastError = true)]
     private static extern uint GetExtendedTcpTable(IntPtr pTcpTable, ref int pdwSize, bool bOrder, int ulAf, int tableClass, uint reserved);
 
+    [DllImport("iphlpapi.dll", SetLastError = true)]
+    private static extern uint GetExtendedUdpTable(IntPtr pUdpTable, ref int pdwSize, bool bOrder, int ulAf, int tableClass, uint reserved);
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(IntPtr processHandle, int processInformationClass, ref PROCESS_BASIC_INFORMATION processInformation, int processInformationLength, out int returnLength);
+
+    [DllImport("dnsapi.dll")]
+    private static extern uint DnsFlushResolverCache();
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_BASIC_INFORMATION
+    {
+        public IntPtr Reserved1;
+        public IntPtr PebBaseAddress;
+        public IntPtr Reserved2_0;
+        public IntPtr Reserved2_1;
+        public UIntPtr UniqueProcessId;
+        public UIntPtr InheritedFromUniqueProcessId;
+    }
+
+    private sealed class TableBuffer
+    {
+        public readonly object Sync = new();
+        public IntPtr Ptr = Marshal.AllocHGlobal(65536);
+        public int Size = 65536;
+    }
+
     private const uint CTRL_C_EVENT = 0;
     private const uint CTRL_BREAK_EVENT = 1;
     private const int AF_INET = 2;
+    private const int AF_INET6 = 23;
     private const int TCP_TABLE_OWNER_PID_CONNECTIONS = 4;
+    private const int UDP_TABLE_OWNER_PID = 1;
     private const uint ERROR_INSUFFICIENT_BUFFER = 122;
 
     private static readonly object ConsoleCtrlLock = new();
-    private static readonly object TcpTableLock = new();
-    private static IntPtr tcpTableBuffer = Marshal.AllocHGlobal(65536);
-    private static int tcpTableBufferSize = 65536;
+    private static readonly TableBuffer Tcp4Table = new();
+    private static readonly TableBuffer Udp4Table = new();
+    private static readonly TableBuffer Tcp6Table = new();
+    private static readonly TableBuffer Udp6Table = new();
 
     private static readonly IntPtr JobHandle;
 
@@ -181,6 +211,63 @@ public static class Win32Interop
         }
     }
 
+    public static void FlushDnsCache()
+    {
+        try { DnsFlushResolverCache(); } catch { }
+    }
+
+    public static bool TryGetParentProcessId(uint pid, out uint parentPid)
+    {
+        parentPid = 0;
+        IntPtr hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (hProc == IntPtr.Zero) return false;
+
+        try
+        {
+            PROCESS_BASIC_INFORMATION pbi = default;
+            int status = NtQueryInformationProcess(hProc, 0, ref pbi, Marshal.SizeOf<PROCESS_BASIC_INFORMATION>(), out _);
+            if (status != 0) return false;
+
+            ulong rawParent = pbi.InheritedFromUniqueProcessId;
+            if (rawParent == 0 || rawParent > uint.MaxValue) return false;
+
+            parentPid = (uint)rawParent;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            CloseHandle(hProc);
+        }
+    }
+
+    private static bool TryQueryTable(TableBuffer buf, bool isTcp, int af, int tableClass)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            int size = buf.Size;
+            uint res = isTcp
+                ? GetExtendedTcpTable(buf.Ptr, ref size, false, af, tableClass, 0)
+                : GetExtendedUdpTable(buf.Ptr, ref size, false, af, tableClass, 0);
+
+            if (res == ERROR_INSUFFICIENT_BUFFER)
+            {
+                int newSize = Math.Max(size + 4096, buf.Size * 2);
+                Marshal.FreeHGlobal(buf.Ptr);
+                buf.Ptr = Marshal.AllocHGlobal(newSize);
+                buf.Size = newSize;
+                continue;
+            }
+
+            return res == 0;
+        }
+
+        return false;
+    }
+
     public static unsafe bool TryGetTcpConnectionOwnerPid(
         uint localAddrNet,
         ushort localPortNet,
@@ -190,60 +277,193 @@ public static class Win32Interop
     {
         pid = 0;
 
-        lock (TcpTableLock)
+        lock (Tcp4Table.Sync)
         {
-            for (int attempt = 0; attempt < 3; attempt++)
+            if (!TryQueryTable(Tcp4Table, isTcp: true, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS))
+                return false;
+
+            byte* pBase = (byte*)Tcp4Table.Ptr;
+            uint count = *(uint*)pBase;
+            uint fallbackPid = 0;
+
+            // MIB_TCPTABLE_OWNER_PID: DWORD dwNumEntries + MIB_TCPROW_OWNER_PID[count] (24 байта на запись)
+            for (uint i = 0; i < count; i++)
             {
-                int size = tcpTableBufferSize;
-                uint res = GetExtendedTcpTable(tcpTableBuffer, ref size, false, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
-                if (res == ERROR_INSUFFICIENT_BUFFER)
-                {
-                    int newSize = Math.Max(size + 4096, tcpTableBufferSize * 2);
-                    Marshal.FreeHGlobal(tcpTableBuffer);
-                    tcpTableBuffer = Marshal.AllocHGlobal(newSize);
-                    tcpTableBufferSize = newSize;
+                byte* row = pBase + 4 + (i * 24);
+                uint rowLocalAddr = *(uint*)(row + 4);
+                ushort rowLocalPort = (ushort)(*(uint*)(row + 8));
+                uint rowRemoteAddr = *(uint*)(row + 12);
+                ushort rowRemotePort = (ushort)(*(uint*)(row + 16));
+                uint rowPid = *(uint*)(row + 20);
+
+                if (rowPid == 0 || rowLocalPort != localPortNet)
                     continue;
-                }
 
-                if (res != 0)
-                    return false;
-
-                byte* pBase = (byte*)tcpTableBuffer;
-                uint count = *(uint*)pBase;
-                uint fallbackPid = 0;
-
-                // MIB_TCPTABLE_OWNER_PID: DWORD dwNumEntries + MIB_TCPROW_OWNER_PID[count] (24 байта на запись)
-                for (uint i = 0; i < count; i++)
+                if (rowLocalAddr == localAddrNet &&
+                    rowRemoteAddr == remoteAddrNet &&
+                    rowRemotePort == remotePortNet)
                 {
-                    byte* row = pBase + 4 + (i * 24);
-                    uint rowLocalAddr = *(uint*)(row + 4);
-                    ushort rowLocalPort = (ushort)(*(uint*)(row + 8));
-                    uint rowRemoteAddr = *(uint*)(row + 12);
-                    ushort rowRemotePort = (ushort)(*(uint*)(row + 16));
-                    uint rowPid = *(uint*)(row + 20);
-
-                    if (rowPid == 0 || rowLocalPort != localPortNet)
-                        continue;
-
-                    if (rowLocalAddr == localAddrNet &&
-                        rowRemoteAddr == remoteAddrNet &&
-                        rowRemotePort == remotePortNet)
-                    {
-                        pid = rowPid;
-                        return true;
-                    }
-
-                    if (fallbackPid == 0 && (rowLocalAddr == localAddrNet || rowLocalAddr == 0))
-                        fallbackPid = rowPid;
-                }
-
-                if (fallbackPid != 0)
-                {
-                    pid = fallbackPid;
+                    pid = rowPid;
                     return true;
                 }
 
+                if (fallbackPid == 0 && (rowLocalAddr == localAddrNet || rowLocalAddr == 0))
+                    fallbackPid = rowPid;
+            }
+
+            if (fallbackPid != 0)
+            {
+                pid = fallbackPid;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static unsafe bool TryGetUdpEndpointOwnerPid(uint localAddrNet, ushort localPortNet, out uint pid)
+    {
+        pid = 0;
+
+        lock (Udp4Table.Sync)
+        {
+            if (!TryQueryTable(Udp4Table, isTcp: false, AF_INET, UDP_TABLE_OWNER_PID))
                 return false;
+
+            byte* pBase = (byte*)Udp4Table.Ptr;
+            uint count = *(uint*)pBase;
+            uint fallbackPid = 0;
+
+            // MIB_UDPTABLE_OWNER_PID: DWORD dwNumEntries + MIB_UDPROW_OWNER_PID[count] (12 байт на запись)
+            for (uint i = 0; i < count; i++)
+            {
+                byte* row = pBase + 4 + (i * 12);
+                uint rowLocalAddr = *(uint*)row;
+                ushort rowLocalPort = (ushort)(*(uint*)(row + 4));
+                uint rowPid = *(uint*)(row + 8);
+
+                if (rowPid == 0 || rowLocalPort != localPortNet)
+                    continue;
+
+                if (rowLocalAddr == localAddrNet)
+                {
+                    pid = rowPid;
+                    return true;
+                }
+
+                if (fallbackPid == 0 && rowLocalAddr == 0)
+                    fallbackPid = rowPid;
+            }
+
+            if (fallbackPid != 0)
+            {
+                pid = fallbackPid;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static unsafe bool TryGetTcp6ConnectionOwnerPid(
+        ReadOnlySpan<byte> localAddr16,
+        ushort localPortNet,
+        ReadOnlySpan<byte> remoteAddr16,
+        ushort remotePortNet,
+        out uint pid)
+    {
+        pid = 0;
+
+        lock (Tcp6Table.Sync)
+        {
+            if (!TryQueryTable(Tcp6Table, isTcp: true, AF_INET6, TCP_TABLE_OWNER_PID_CONNECTIONS))
+                return false;
+
+            byte* pBase = (byte*)Tcp6Table.Ptr;
+            uint count = *(uint*)pBase;
+            uint fallbackPid = 0;
+
+            // MIB_TCP6ROW_OWNER_PID: 56 байт на запись
+            for (uint i = 0; i < count; i++)
+            {
+                byte* row = pBase + 4 + (i * 56);
+                ushort rowLocalPort = (ushort)(*(uint*)(row + 20));
+                if (rowLocalPort != localPortNet)
+                    continue;
+
+                uint rowPid = *(uint*)(row + 52);
+                if (rowPid == 0)
+                    continue;
+
+                ReadOnlySpan<byte> rowLocal = new(row, 16);
+                ReadOnlySpan<byte> rowRemote = new(row + 24, 16);
+                ushort rowRemotePort = (ushort)(*(uint*)(row + 44));
+
+                if (rowLocal.SequenceEqual(localAddr16) &&
+                    rowRemote.SequenceEqual(remoteAddr16) &&
+                    rowRemotePort == remotePortNet)
+                {
+                    pid = rowPid;
+                    return true;
+                }
+
+                if (fallbackPid == 0 && (rowLocal.SequenceEqual(localAddr16) || rowLocal.IndexOfAnyExcept((byte)0) < 0))
+                    fallbackPid = rowPid;
+            }
+
+            if (fallbackPid != 0)
+            {
+                pid = fallbackPid;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static unsafe bool TryGetUdp6EndpointOwnerPid(
+        ReadOnlySpan<byte> localAddr16,
+        ushort localPortNet,
+        out uint pid)
+    {
+        pid = 0;
+
+        lock (Udp6Table.Sync)
+        {
+            if (!TryQueryTable(Udp6Table, isTcp: false, AF_INET6, UDP_TABLE_OWNER_PID))
+                return false;
+
+            byte* pBase = (byte*)Udp6Table.Ptr;
+            uint count = *(uint*)pBase;
+            uint fallbackPid = 0;
+
+            // MIB_UDP6ROW_OWNER_PID: 28 байт на запись
+            for (uint i = 0; i < count; i++)
+            {
+                byte* row = pBase + 4 + (i * 28);
+                ushort rowLocalPort = (ushort)(*(uint*)(row + 20));
+                if (rowLocalPort != localPortNet)
+                    continue;
+
+                uint rowPid = *(uint*)(row + 24);
+                if (rowPid == 0)
+                    continue;
+
+                ReadOnlySpan<byte> rowLocal = new(row, 16);
+                if (rowLocal.SequenceEqual(localAddr16))
+                {
+                    pid = rowPid;
+                    return true;
+                }
+
+                if (fallbackPid == 0 && rowLocal.IndexOfAnyExcept((byte)0) < 0)
+                    fallbackPid = rowPid;
+            }
+
+            if (fallbackPid != 0)
+            {
+                pid = fallbackPid;
+                return true;
             }
         }
 

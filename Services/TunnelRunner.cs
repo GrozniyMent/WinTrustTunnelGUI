@@ -154,8 +154,17 @@ public sealed class TunnelRunner : IDisposable
             {
                 var apps = settings.TargetProcesses.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 var serverIpv4s = ResolveServerIpv4Addresses(settings.Addresses, settings.Hostname);
+                var bypassHosts = ExtractBypassHostnames(settings.Addresses, settings.Hostname);
+                var dnsUpstreamIp = ExtractDnsIpv4(settings.DnsServers);
 
-                perAppEngine = new PerAppTunnelEngine(apps, userSocksEp, serverIpv4s, proc.Id, msg => OnLog?.Invoke(msg));
+                perAppEngine = new PerAppTunnelEngine(
+                    apps,
+                    userSocksEp,
+                    serverIpv4s,
+                    proc.Id,
+                    bypassHosts,
+                    dnsUpstreamIp,
+                    msg => OnLog?.Invoke(msg));
                 perAppEngine.Start();
             }
             else if (settings.ModeIndex == 2 && internalSocksEp != null)
@@ -186,6 +195,25 @@ public sealed class TunnelRunner : IDisposable
         }
     }
 
+    private static string StripHostPort(string rawEntry)
+    {
+        string entry = rawEntry.Trim().Trim('"', '\'');
+        if (string.IsNullOrWhiteSpace(entry)) return "";
+
+        if (entry.StartsWith('['))
+        {
+            int closeBracket = entry.IndexOf(']');
+            return closeBracket > 1 ? entry[1..closeBracket] : entry;
+        }
+
+        if (IPAddress.TryParse(entry, out _))
+            return entry;
+
+        int firstColon = entry.IndexOf(':');
+        int lastColon = entry.LastIndexOf(':');
+        return firstColon > 0 && firstColon == lastColon ? entry[..lastColon].Trim() : entry;
+    }
+
     internal static List<IPAddress> ResolveServerIpv4Addresses(string addresses, string? fallbackHostname = null)
     {
         var result = new List<IPAddress>();
@@ -193,25 +221,8 @@ public sealed class TunnelRunner : IDisposable
 
         void AddHostOrIp(string rawEntry)
         {
-            string entry = rawEntry.Trim().Trim('"', '\'');
-            if (string.IsNullOrWhiteSpace(entry)) return;
-
-            string host;
-            if (entry.StartsWith('['))
-            {
-                int closeBracket = entry.IndexOf(']');
-                host = closeBracket > 1 ? entry[1..closeBracket] : entry;
-            }
-            else if (IPAddress.TryParse(entry, out _))
-            {
-                host = entry;
-            }
-            else
-            {
-                int firstColon = entry.IndexOf(':');
-                int lastColon = entry.LastIndexOf(':');
-                host = firstColon > 0 && firstColon == lastColon ? entry[..lastColon].Trim() : entry;
-            }
+            string host = StripHostPort(rawEntry);
+            if (string.IsNullOrWhiteSpace(host)) return;
 
             if (IPAddress.TryParse(host, out var parsed))
             {
@@ -241,6 +252,61 @@ public sealed class TunnelRunner : IDisposable
             AddHostOrIp(fallbackHostname);
 
         return result;
+    }
+
+    internal static List<string> ExtractBypassHostnames(string addresses, string? hostname)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool hasIpAddress = false;
+
+        if (!string.IsNullOrWhiteSpace(addresses))
+        {
+            foreach (string item in addresses.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                string host = StripHostPort(item);
+                if (string.IsNullOrWhiteSpace(host)) continue;
+
+                if (IPAddress.TryParse(host, out _))
+                    hasIpAddress = true;
+                else if (seen.Add(host))
+                    result.Add(host);
+            }
+        }
+
+        // Добавляем Hostname только если Addresses не задан (чтобы не обходить Fake SNI вроде www.microsoft.com)
+        if (result.Count == 0 && !hasIpAddress && !string.IsNullOrWhiteSpace(hostname))
+        {
+            string host = StripHostPort(hostname);
+            if (!string.IsNullOrWhiteSpace(host) && !IPAddress.TryParse(host, out _) && seen.Add(host))
+                result.Add(host);
+        }
+
+        return result;
+    }
+
+    internal static IPAddress ExtractDnsIpv4(string dnsServers)
+    {
+        if (!string.IsNullOrWhiteSpace(dnsServers))
+        {
+            foreach (string raw in dnsServers.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                string entry = raw.Trim().Trim('"', '\'');
+                string candidate = Uri.TryCreate(entry, UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.Host)
+                    ? uri.Host
+                    : StripHostPort(entry);
+
+                if (IPAddress.TryParse(candidate, out var ip) &&
+                    ip.AddressFamily == AddressFamily.InterNetwork &&
+                    !IPAddress.IsLoopback(ip) &&
+                    !ip.Equals(IPAddress.Any))
+                {
+                    return ip;
+                }
+            }
+        }
+
+        return IPAddress.Parse("1.1.1.1");
     }
 
     private static int GetAvailableLoopbackPort(int avoidPort)
